@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { BookOpen, Plus, Trash2, Zap } from "lucide-react";
+import { Plus, Trash2 } from "lucide-react";
 import type { VocabularyData } from "../lib/types";
 
 interface VocabularyViewProps {
@@ -10,7 +10,6 @@ interface VocabularyViewProps {
 export function VocabularyView({ vocabulary, onSave }: VocabularyViewProps) {
   const [term, setTerm] = useState("");
   const [aliasesRaw, setAliasesRaw] = useState("");
-
   const [trigger, setTrigger] = useState("");
   const [replacement, setReplacement] = useState("");
 
@@ -54,35 +53,18 @@ export function VocabularyView({ vocabulary, onSave }: VocabularyViewProps) {
 
   return (
     <>
-      <div className="page-header">
-        <div>
-          <h1>Diccionario y Snippets por voz</h1>
-          <p>
-            Tus palabras del diccionario se inyectan directamente en el contexto nativo de TinyASR
-            para mejorar el reconocimiento y corregir nombres propios o jerga técnica.
-          </p>
-        </div>
-      </div>
-
-      {/* Personal Dictionary */}
-      <div className="card">
-        <div className="card-header">
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <BookOpen size={16} />
-            <div>
-              <div className="card-title">Diccionario personal (Context Biasing)</div>
-              <div className="card-subtitle">
-                Añade marcas, nombres, acrónimos o términos de código y sus variantes habladas.
-              </div>
-            </div>
-          </div>
-          <span className="tag mono">{vocabulary.dictionary.length} términos</span>
+      <section className="section-block">
+        <div className="section-bar">
+          <span className="section-title">
+            Diccionario personal ({vocabulary.dictionary.length})
+          </span>
+          <span className="row-meta">Context biasing en TinyASR</span>
         </div>
 
-        <div className="form-grid-2" style={{ marginBottom: 12 }}>
+        <div className="form-grid-2">
           <input
             className="input"
-            placeholder="Término exacto (ej. PostgreSQL, TinyASR)"
+            placeholder="Término exacto (ej. PostgreSQL)"
             value={term}
             onChange={(e) => setTerm(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && addTerm()}
@@ -90,146 +72,128 @@ export function VocabularyView({ vocabulary, onSave }: VocabularyViewProps) {
           <div style={{ display: "flex", gap: 8 }}>
             <input
               className="input"
-              placeholder="Alias opcionales separados por coma (ej. post gres)"
+              placeholder="Alias separados por coma (ej. post gres)"
               value={aliasesRaw}
               onChange={(e) => setAliasesRaw(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && addTerm()}
             />
-            <button className="btn btn-primary" onClick={addTerm}>
-              <Plus size={14} />
+            <button className="btn btn-primary btn-sm" onClick={addTerm}>
+              <Plus size={13} />
               Añadir
             </button>
           </div>
         </div>
 
-        <div className="model-grid">
-          {vocabulary.dictionary.map((entry) => (
-            <div className="model-row" key={entry.id}>
-              <div className="model-info">
-                <div className="model-name-line">
-                  <span className="model-name">{entry.term}</span>
-                  {entry.aliases.map((a) => (
-                    <span key={a} className="tag mono">
-                      {a}
-                    </span>
-                  ))}
+        {vocabulary.dictionary.length > 0 && (
+          <div className="hairline-list">
+            {vocabulary.dictionary.map((entry) => (
+              <div className="hairline-row" key={entry.id}>
+                <div className="row-main">
+                  <div className="row-title">{entry.term}</div>
+                  {entry.aliases.length > 0 && (
+                    <div className="row-meta">{entry.aliases.join(" · ")}</div>
+                  )}
+                </div>
+                <div className="row-actions">
+                  <button
+                    className={`toggle ${entry.enabled ? "on" : ""}`}
+                    aria-label="Activar término"
+                    onClick={() =>
+                      onSave({
+                        ...vocabulary,
+                        dictionary: vocabulary.dictionary.map((d) =>
+                          d.id === entry.id ? { ...d, enabled: !d.enabled } : d
+                        ),
+                      })
+                    }
+                  />
+                  <button
+                    className="btn btn-xs btn-ghost"
+                    onClick={() =>
+                      onSave({
+                        ...vocabulary,
+                        dictionary: vocabulary.dictionary.filter((d) => d.id !== entry.id),
+                      })
+                    }
+                  >
+                    <Trash2 size={12} />
+                  </button>
                 </div>
               </div>
-              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                <button
-                  className={`toggle ${entry.enabled ? "on" : ""}`}
-                  aria-label="Activar término"
-                  onClick={() =>
-                    onSave({
-                      ...vocabulary,
-                      dictionary: vocabulary.dictionary.map((d) =>
-                        d.id === entry.id ? { ...d, enabled: !d.enabled } : d
-                      ),
-                    })
-                  }
-                />
-                <button
-                  className="btn btn-sm btn-ghost"
-                  onClick={() =>
-                    onSave({
-                      ...vocabulary,
-                      dictionary: vocabulary.dictionary.filter((d) => d.id !== entry.id),
-                    })
-                  }
-                >
-                  <Trash2 size={13} />
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
-      </div>
-
-      {/* Voice Snippets */}
-      <div className="card">
-        <div className="card-header">
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <Zap size={16} />
-            <div>
-              <div className="card-title">Snippets por voz</div>
-              <div className="card-subtitle">
-                Di una frase corta (ej. &ldquo;mi correo&rdquo;) para expandir automáticamente enlaces,
-                plantillas o firmas.
-              </div>
-            </div>
+            ))}
           </div>
-          <span className="tag mono">{vocabulary.snippets.length} snippets</span>
+        )}
+      </section>
+
+      <section className="section-block">
+        <div className="section-bar">
+          <span className="section-title">Snippets por voz ({vocabulary.snippets.length})</span>
+          <span className="row-meta">Expansión automática de frases</span>
         </div>
 
-        <div className="row-list" style={{ marginBottom: 14 }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
           <input
             className="input"
-            placeholder='Frase disparadora (ej. "mi correo", "enlace reunión")'
+            placeholder='Frase disparadora (ej. "mi correo")'
             value={trigger}
             onChange={(e) => setTrigger(e.target.value)}
           />
           <textarea
             className="textarea"
-            placeholder="Texto expandido que se insertará..."
+            placeholder="Texto expandido..."
             value={replacement}
             onChange={(e) => setReplacement(e.target.value)}
           />
           <div>
-            <button className="btn btn-primary" onClick={addSnippet}>
-              <Plus size={14} />
+            <button className="btn btn-primary btn-sm" onClick={addSnippet}>
+              <Plus size={13} />
               Guardar snippet
             </button>
           </div>
         </div>
 
-        <div className="model-grid">
-          {vocabulary.snippets.map((snip) => (
-            <div className="model-row" key={snip.id} style={{ alignItems: "flex-start" }}>
-              <div className="model-info">
-                <div className="model-name-line">
-                  <span className="kbd">&ldquo;{snip.trigger}&rdquo;</span>
-                  <span style={{ color: "var(--text-muted)", fontSize: 12 }}>→</span>
+        {vocabulary.snippets.length > 0 && (
+          <div className="hairline-list">
+            {vocabulary.snippets.map((snip) => (
+              <div className="hairline-row" key={snip.id} style={{ alignItems: "flex-start" }}>
+                <div className="row-main">
+                  <div className="row-title">
+                    <span className="kbd">{snip.trigger}</span>
+                  </div>
+                  <div className="row-sub" style={{ whiteSpace: "pre-wrap" }}>
+                    {snip.replacement}
+                  </div>
                 </div>
-                <div
-                  style={{
-                    fontSize: 13,
-                    color: "var(--text-secondary)",
-                    whiteSpace: "pre-wrap",
-                    marginTop: 2,
-                  }}
-                >
-                  {snip.replacement}
+                <div className="row-actions">
+                  <button
+                    className={`toggle ${snip.enabled ? "on" : ""}`}
+                    aria-label="Activar snippet"
+                    onClick={() =>
+                      onSave({
+                        ...vocabulary,
+                        snippets: vocabulary.snippets.map((s) =>
+                          s.id === snip.id ? { ...s, enabled: !s.enabled } : s
+                        ),
+                      })
+                    }
+                  />
+                  <button
+                    className="btn btn-xs btn-ghost"
+                    onClick={() =>
+                      onSave({
+                        ...vocabulary,
+                        snippets: vocabulary.snippets.filter((s) => s.id !== snip.id),
+                      })
+                    }
+                  >
+                    <Trash2 size={12} />
+                  </button>
                 </div>
               </div>
-              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                <button
-                  className={`toggle ${snip.enabled ? "on" : ""}`}
-                  aria-label="Activar snippet"
-                  onClick={() =>
-                    onSave({
-                      ...vocabulary,
-                      snippets: vocabulary.snippets.map((s) =>
-                        s.id === snip.id ? { ...s, enabled: !s.enabled } : s
-                      ),
-                    })
-                  }
-                />
-                <button
-                  className="btn btn-sm btn-ghost"
-                  onClick={() =>
-                    onSave({
-                      ...vocabulary,
-                      snippets: vocabulary.snippets.filter((s) => s.id !== snip.id),
-                    })
-                  }
-                >
-                  <Trash2 size={13} />
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
-      </div>
+            ))}
+          </div>
+        )}
+      </section>
     </>
   );
 }

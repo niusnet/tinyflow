@@ -1,11 +1,10 @@
 import { useMemo, useState } from "react";
 import { Check, Copy, Eye, Search, Share2, Trash2 } from "lucide-react";
 import { api } from "../lib/tauriBridge";
-import type { HistoryItem, UsageStats } from "../lib/types";
+import type { HistoryItem } from "../lib/types";
 
 interface HistoryViewProps {
   history: HistoryItem[];
-  stats: UsageStats;
   isMobile: boolean;
   onDelete: (id: string) => void;
   onClearAll: () => void;
@@ -13,16 +12,20 @@ interface HistoryViewProps {
 
 function formatRelative(iso: string): string {
   const diffMin = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
-  if (diffMin < 1) return "Hace un momento";
-  if (diffMin < 60) return `Hace ${diffMin} min`;
+  if (diffMin < 1) return "ahora";
+  if (diffMin < 60) return `hace ${diffMin}m`;
   const diffHr = Math.round(diffMin / 60);
-  if (diffHr < 24) return `Hace ${diffHr} h`;
-  return new Date(iso).toLocaleDateString("es", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  if (diffHr < 24) return `hace ${diffHr}h`;
+  return new Date(iso).toLocaleDateString("es", {
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
 }
 
 export function HistoryView({
   history,
-  stats,
   isMobile,
   onDelete,
   onClearAll,
@@ -68,148 +71,148 @@ export function HistoryView({
   };
 
   return (
-    <>
-      <div className="page-header">
-        <div>
-          <h1>Historial y Estadísticas</h1>
-          <p>Todos tus dictados se guardan localmente en tu dispositivo. Nada se sube a la nube.</p>
-        </div>
+    <section className="section-block">
+      <div className="section-bar">
+        <span className="section-title">Historial ({history.length})</span>
         {history.length > 0 && (
-          <button className="btn btn-sm btn-danger" onClick={onClearAll}>
-            <Trash2 size={13} />
-            Vaciar historial
+          <button className="btn btn-xs btn-danger" onClick={onClearAll}>
+            Vaciar
           </button>
         )}
       </div>
 
-      <div className="stats-strip">
-        <div className="stat-tile">
-          <span className="stat-label">Palabras dictadas</span>
-          <span className="stat-value">{stats.total_words.toLocaleString()}</span>
-          <span className="stat-sub">{stats.words_today} hoy</span>
-        </div>
-        <div className="stat-tile">
-          <span className="stat-label">Velocidad media</span>
-          <span className="stat-value">{stats.average_wpm} WPM</span>
-          <span className="stat-sub">vs ~40 WPM tecleando</span>
-        </div>
-        <div className="stat-tile">
-          <span className="stat-label">Tiempo ahorrado</span>
-          <span className="stat-value">{stats.estimated_minutes_saved} min</span>
-          <span className="stat-sub">{stats.total_dictations} dictados</span>
-        </div>
-        <div className="stat-tile">
-          <span className="stat-label">Racha activa</span>
-          <span className="stat-value">{stats.streak_days} d</span>
-          <span className="stat-sub">100% privado local</span>
-        </div>
-      </div>
+      {history.length > 0 && (
+        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <div style={{ position: "relative", flex: 1 }}>
+            <Search
+              size={13}
+              style={{
+                position: "absolute",
+                left: 9,
+                top: "50%",
+                transform: "translateY(-50%)",
+                color: "var(--ink-3)",
+              }}
+            />
+            <input
+              className="input"
+              style={{ padding: "5px 9px 5px 28px", fontSize: 12.5 }}
+              placeholder="Buscar en dictados..."
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </div>
 
-      <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
-        <div style={{ position: "relative", flex: 1, minWidth: 220 }}>
-          <Search
-            size={14}
-            style={{
-              position: "absolute",
-              left: 11,
-              top: "50%",
-              transform: "translateY(-50%)",
-              color: "var(--text-muted)",
-            }}
-          />
-          <input
-            className="input"
-            style={{ paddingLeft: 32 }}
-            placeholder="Buscar en tu historial de dictados..."
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
+          {languages.length > 1 && (
+            <select
+              className="select"
+              style={{ width: 96, padding: "5px 8px", fontSize: 12.5, flexShrink: 0 }}
+              value={langFilter}
+              onChange={(e) => setLangFilter(e.target.value)}
+            >
+              <option value="all">Todos</option>
+              {languages.map((lang) => (
+                <option key={lang} value={lang}>
+                  {lang.toUpperCase()}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
-
-        <select
-          className="select"
-          style={{ width: 150 }}
-          value={langFilter}
-          onChange={(e) => setLangFilter(e.target.value)}
-        >
-          <option value="all">Todos los idiomas</option>
-          {languages.map((lang) => (
-            <option key={lang} value={lang}>
-              {lang.toUpperCase()}
-            </option>
-          ))}
-        </select>
-      </div>
+      )}
 
       {filtered.length === 0 ? (
-        <div className="card" style={{ textAlign: "center", padding: "36px 20px" }}>
-          <div className="card-title">Sin dictados todavía</div>
-          <p className="card-subtitle" style={{ marginTop: 6 }}>
-            Mantén pulsado tu atajo global o usa el botón de micrófono para grabar tu primer dictado.
-          </p>
+        <div className="empty-state" style={{ borderTop: "1px solid var(--line-subtle)" }}>
+          <span>{history.length === 0 ? "Aún no hay dictados guardados." : "Sin resultados."}</span>
         </div>
       ) : (
-        <div className="row-list">
+        <div className="hairline-list">
           {filtered.map((item) => {
             const changed = item.raw_text.trim() !== item.final_text.trim();
             const showRaw = Boolean(expandedRaw[item.id]);
             return (
-              <div className="history-item" key={item.id}>
-                <div className="history-meta">
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                    <span>{formatRelative(item.timestamp)}</span>
-                    <span className="tag mono">{item.language.toUpperCase()}</span>
-                    <span className="mono">{item.word_count} palabras</span>
-                    <span className="mono">{item.wpm} WPM</span>
-                    {item.llm_used && <span className="tag installed">LLM</span>}
-                  </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                    {changed && (
-                      <button
-                        className="btn btn-sm btn-ghost"
-                        title="Ver texto original de TinyASR"
-                        onClick={() =>
-                          setExpandedRaw((prev) => ({ ...prev, [item.id]: !prev[item.id] }))
-                        }
-                      >
-                        <Eye size={13} />
-                        {showRaw ? "Ocultar original" : "Ver original"}
-                      </button>
-                    )}
-                    <button className="btn btn-sm btn-ghost" onClick={() => void handleCopy(item)}>
-                      {copiedId === item.id ? <Check size={13} color="var(--accent-ready)" /> : <Copy size={13} />}
-                      {copiedId === item.id ? "Copiado" : "Copiar"}
-                    </button>
-                    {isMobile && (
-                      <button className="btn btn-sm btn-ghost" onClick={() => void handleShare(item)}>
-                        <Share2 size={13} />
-                      </button>
-                    )}
-                    <button
-                      className="btn btn-sm btn-ghost"
-                      title="Eliminar"
-                      onClick={() => onDelete(item.id)}
-                    >
-                      <Trash2 size={13} />
-                    </button>
-                  </div>
-                </div>
-
+              <div className="hairline-row stacked" key={item.id}>
                 <div className="history-text">{item.final_text}</div>
 
                 {showRaw && changed && (
                   <div className="history-raw">
-                    <span className="mono" style={{ fontSize: 10.5, opacity: 0.7 }}>
-                      ORIGINAL TINYASR:{" "}
+                    <span className="mono" style={{ fontSize: 10.5, color: "var(--ink-3)" }}>
+                      RAW:{" "}
                     </span>
                     {item.raw_text}
                   </div>
                 )}
+
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <div className="row-meta">
+                    <span>{formatRelative(item.timestamp)}</span>
+                    <span>·</span>
+                    <span>{item.language.toUpperCase()}</span>
+                    <span>·</span>
+                    <span>{item.word_count} pal.</span>
+                    <span>·</span>
+                    <span>{item.wpm} WPM</span>
+                    {item.llm_used && (
+                      <>
+                        <span>·</span>
+                        <span style={{ color: "var(--signal-ok)" }}>LLM</span>
+                      </>
+                    )}
+                  </div>
+
+                  <div className="row-actions">
+                    {changed && (
+                      <button
+                        className="btn btn-xs btn-ghost"
+                        onClick={() =>
+                          setExpandedRaw((prev) => ({ ...prev, [item.id]: !prev[item.id] }))
+                        }
+                      >
+                        <Eye size={12} />
+                        {showRaw ? "Ocultar" : "Original"}
+                      </button>
+                    )}
+                    <button
+                      className="btn btn-xs btn-ghost"
+                      onClick={() => void handleCopy(item)}
+                    >
+                      {copiedId === item.id ? (
+                        <Check size={12} color="var(--signal-ok)" />
+                      ) : (
+                        <Copy size={12} />
+                      )}
+                      {copiedId === item.id ? "Copiado" : "Copiar"}
+                    </button>
+                    {isMobile && (
+                      <button
+                        className="btn btn-xs btn-ghost"
+                        onClick={() => void handleShare(item)}
+                      >
+                        <Share2 size={12} />
+                      </button>
+                    )}
+                    <button
+                      className="btn btn-xs btn-ghost"
+                      title="Eliminar"
+                      onClick={() => onDelete(item.id)}
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
+                </div>
               </div>
             );
           })}
         </div>
       )}
-    </>
+    </section>
   );
 }

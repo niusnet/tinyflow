@@ -1,14 +1,19 @@
 import { useState } from "react";
-import { Play, Sparkles, Wand2 } from "lucide-react";
+import { Play } from "lucide-react";
 import { api } from "../lib/tauriBridge";
 import type { LlmProvider, PipelineOutput, Settings } from "../lib/types";
 
 interface PipelineViewProps {
   settings: Settings;
   onUpdate: (patch: Partial<Settings>) => void;
+  onOpenLocalLlmCatalog?: () => void;
 }
 
-export function PipelineView({ settings, onUpdate }: PipelineViewProps) {
+export function PipelineView({
+  settings,
+  onUpdate,
+  onOpenLocalLlmCatalog,
+}: PipelineViewProps) {
   const [sample, setSample] = useState(
     "eh hola hola, nos vemos el martes, perdón, el jueves y escríbelo a mi correo usando tiny asr."
   );
@@ -35,7 +40,7 @@ export function PipelineView({ settings, onUpdate }: PipelineViewProps) {
     setLlmStatus(null);
     try {
       const out = await api.testLlm(settings.llm);
-      setLlmStatus(`Conexión OK → "${out}"`);
+      setLlmStatus(`OK → "${out}"`);
     } catch (e) {
       setLlmStatus(`Error: ${String(e)}`);
     } finally {
@@ -49,131 +54,105 @@ export function PipelineView({ settings, onUpdate }: PipelineViewProps) {
 
   return (
     <>
-      <div className="page-header">
-        <div>
-          <h1>Pipeline de limpieza</h1>
-          <p>
-            Elige entre usar la transcripción directa de TinyASR (ya puntuada) o el modo híbrido con
-            limpieza local instantánea y refinamiento opcional por LLM.
-          </p>
-        </div>
-      </div>
-
-      {/* Mode Switcher */}
-      <div className="card">
-        <div className="setting-row">
-          <div className="setting-meta">
-            <h3>Modo de salida</h3>
-            <p>
-              <strong>Directo</strong> entrega TinyASR sin alterar; <strong>Híbrido</strong> aplica
-              reglas rápidas offline y opcionalmente Ollama o una API externa.
-            </p>
-          </div>
-          <div className="segmented">
-            <button
-              className={settings.pipeline_mode === "direct" ? "active" : ""}
-              onClick={() => onUpdate({ pipeline_mode: "direct" })}
-            >
-              Directo (TinyASR)
-            </button>
-            <button
-              className={settings.pipeline_mode === "hybrid" ? "active" : ""}
-              onClick={() => onUpdate({ pipeline_mode: "hybrid" })}
-            >
-              Híbrido inteligente
-            </button>
-          </div>
-        </div>
-
-        {settings.pipeline_mode === "direct" ? (
-          <div className="setting-row">
-            <div className="setting-meta">
-              <h3>Aplicar diccionario y snippets en modo Directo</h3>
-              <p>
-                Mantiene intacto el texto de TinyASR pero expande tus snippets de voz y mayúsculas del
-                diccionario.
-              </p>
+      <section className="section-block">
+        <span className="section-title">Limpieza de texto</span>
+        <div className="hairline-list">
+          <div className="hairline-row">
+            <div className="row-main">
+              <div className="row-title">Modo de salida</div>
+              <div className="row-sub">
+                Directo entrega TinyASR sin cambios; Híbrido aplica reglas offline y LLM opcional.
+              </div>
             </div>
-            <button
-              className={`toggle ${settings.apply_snippets_in_direct ? "on" : ""}`}
-              onClick={() =>
-                onUpdate({ apply_snippets_in_direct: !settings.apply_snippets_in_direct })
-              }
-            />
+            <div className="segmented">
+              <button
+                className={settings.pipeline_mode === "direct" ? "active" : ""}
+                onClick={() => onUpdate({ pipeline_mode: "direct" })}
+              >
+                Directo
+              </button>
+              <button
+                className={settings.pipeline_mode === "hybrid" ? "active" : ""}
+                onClick={() => onUpdate({ pipeline_mode: "hybrid" })}
+              >
+                Híbrido
+              </button>
+            </div>
           </div>
-        ) : (
-          <>
-            <div className="setting-row">
-              <div className="setting-meta">
-                <h3>Eliminar muletillas locales (&lt;1 ms)</h3>
-                <p>Limpia automáticamente pausas como &ldquo;eh&rdquo;, &ldquo;em&rdquo;, &ldquo;um&rdquo;, &ldquo;uh&rdquo;, &ldquo;o sea&rdquo;.</p>
+
+          {settings.pipeline_mode === "direct" ? (
+            <div className="hairline-row">
+              <div className="row-main">
+                <div className="row-title">Aplicar diccionario y snippets en Directo</div>
+                <div className="row-sub">Expande snippets de voz sin alterar el resto.</div>
               </div>
               <button
-                className={`toggle ${settings.remove_fillers ? "on" : ""}`}
-                onClick={() => onUpdate({ remove_fillers: !settings.remove_fillers })}
-              />
-            </div>
-
-            <div className="setting-row">
-              <div className="setting-meta">
-                <h3>Autocorrecciones habladas</h3>
-                <p>
-                  Detecta frases como &ldquo;el martes, perdón, el jueves&rdquo; o &ldquo;wait no&rdquo; y conserva solo la corrección.
-                </p>
-              </div>
-              <button
-                className={`toggle ${settings.apply_self_corrections ? "on" : ""}`}
+                className={`toggle ${settings.apply_snippets_in_direct ? "on" : ""}`}
                 onClick={() =>
-                  onUpdate({ apply_self_corrections: !settings.apply_self_corrections })
+                  onUpdate({ apply_snippets_in_direct: !settings.apply_snippets_in_direct })
                 }
               />
             </div>
-
-            <div className="setting-row">
-              <div className="setting-meta">
-                <h3>Eliminar tartamudeos y palabras repetidas</h3>
-                <p>Compacta repeticiones inmediatas (&ldquo;el el archivo&rdquo; → &ldquo;el archivo&rdquo;).</p>
-              </div>
-              <button
-                className={`toggle ${settings.fix_repetitions ? "on" : ""}`}
-                onClick={() => onUpdate({ fix_repetitions: !settings.fix_repetitions })}
-              />
-            </div>
-          </>
-        )}
-      </div>
-
-      {/* Optional LLM Refinement */}
-      {settings.pipeline_mode === "hybrid" && (
-        <div className="card">
-          <div className="card-header">
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <Sparkles size={16} />
-              <div>
-                <div className="card-title">Refinamiento opcional con LLM</div>
-                <div className="card-subtitle">
-                  Si el LLM no responde dentro del tiempo límite, TinyFlow cae automáticamente a las
-                  reglas locales sin perder tu dictado.
+          ) : (
+            <>
+              <div className="hairline-row">
+                <div className="row-main">
+                  <div className="row-title">Eliminar muletillas (&lt;1 ms)</div>
+                  <div className="row-sub">Limpia pausas como «eh», «em», «um», «o sea».</div>
                 </div>
+                <button
+                  className={`toggle ${settings.remove_fillers ? "on" : ""}`}
+                  onClick={() => onUpdate({ remove_fillers: !settings.remove_fillers })}
+                />
+              </div>
+
+              <div className="hairline-row">
+                <div className="row-main">
+                  <div className="row-title">Autocorrecciones habladas</div>
+                  <div className="row-sub">
+                    «El martes, perdón, el jueves» → conserva solo la corrección.
+                  </div>
+                </div>
+                <button
+                  className={`toggle ${settings.apply_self_corrections ? "on" : ""}`}
+                  onClick={() =>
+                    onUpdate({ apply_self_corrections: !settings.apply_self_corrections })
+                  }
+                />
+              </div>
+
+              <div className="hairline-row">
+                <div className="row-main">
+                  <div className="row-title">Eliminar palabras repetidas</div>
+                  <div className="row-sub">Compacta tartamudeos inmediatos.</div>
+                </div>
+                <button
+                  className={`toggle ${settings.fix_repetitions ? "on" : ""}`}
+                  onClick={() => onUpdate({ fix_repetitions: !settings.fix_repetitions })}
+                />
+              </div>
+            </>
+          )}
+        </div>
+      </section>
+
+      <section className="section-block">
+        <span className="section-title">Motor de IA (Dictado y Sesiones)</span>
+        <div className="hairline-list">
+          <div className="hairline-row">
+            <div className="row-main">
+              <div className="row-title">Proveedor</div>
+              <div className="row-sub">
+                IA Local GGUF offline, Ollama local o API compatible con OpenAI/Gemini/Groq.
               </div>
             </div>
-          </div>
-
-          <div className="setting-row">
-            <div className="setting-meta">
-              <h3>Proveedor de IA (Dictado y Sesiones)</h3>
-              <p>
-                Usa el <strong>LLM Local embebido</strong> (100% offline sin Ollama, en PC y Android),{" "}
-                <strong>Ollama</strong> o cualquier <strong>API compatible con OpenAI/Gemini/Groq</strong>.
-              </p>
-            </div>
-            <div className="segmented" style={{ flexWrap: "wrap" }}>
+            <div className="segmented">
               {(
                 [
-                  ["none", "Desactivado"],
-                  ["embedded_local", "IA Local (GGUF)"],
-                  ["ollama", "Ollama local"],
-                  ["open_ai_compatible", "API externa"],
+                  ["none", "Ninguno"],
+                  ["embedded_local", "IA Local"],
+                  ["ollama", "Ollama"],
+                  ["open_ai_compatible", "API"],
                 ] as Array<[LlmProvider, string]>
               ).map(([prov, label]) => (
                 <button
@@ -204,39 +183,37 @@ export function PipelineView({ settings, onUpdate }: PipelineViewProps) {
           </div>
 
           {settings.llm.provider === "embedded_local" && (
-            <div className="banner-notice" style={{ marginTop: 12 }}>
-              <div>
-                <strong>IA Local embebida activa (Rust puro · Candle GGUF)</strong>
-                <div className="card-subtitle" style={{ marginTop: 2 }}>
-                  Modelo seleccionado:{" "}
-                  <span className="mono">
-                    {settings.active_local_llm_id || "Ninguno todavía"}
-                  </span>
-                  . Descarga o cambia entre <strong>Qwen 2.5 (0.5B / 1.5B)</strong> y{" "}
-                  <strong>Llama 3.2 (1B)</strong> en <strong>Idiomas y Modelos → IA Local (GGUF)</strong>.
+            <div className="hairline-row">
+              <div className="row-main">
+                <div className="row-title">Modelo GGUF local</div>
+                <div className="row-meta">
+                  {settings.active_local_llm_id || "Sin modelo seleccionado"}
                 </div>
               </div>
+              {onOpenLocalLlmCatalog && (
+                <button className="btn btn-sm" onClick={onOpenLocalLlmCatalog}>
+                  Gestionar modelos IA
+                </button>
+              )}
             </div>
           )}
 
           {(settings.llm.provider === "ollama" ||
             settings.llm.provider === "open_ai_compatible") && (
-            <div className="row-list" style={{ marginTop: 14 }}>
+            <div className="hairline-row stacked">
               <div className="form-grid-2">
                 <div>
-                  <label className="stat-label">Endpoint</label>
+                  <label className="field-label">Endpoint</label>
                   <input
                     className="input mono"
-                    style={{ marginTop: 4 }}
                     value={settings.llm.endpoint}
                     onChange={(e) => updateLlm({ endpoint: e.target.value })}
                   />
                 </div>
                 <div>
-                  <label className="stat-label">Modelo</label>
+                  <label className="field-label">Modelo</label>
                   <input
                     className="input mono"
-                    style={{ marginTop: 4 }}
                     value={settings.llm.model}
                     onChange={(e) => updateLlm({ model: e.target.value })}
                   />
@@ -245,11 +222,10 @@ export function PipelineView({ settings, onUpdate }: PipelineViewProps) {
 
               {settings.llm.provider === "open_ai_compatible" && (
                 <div>
-                  <label className="stat-label">API Key</label>
+                  <label className="field-label">API Key</label>
                   <input
                     type="password"
                     className="input mono"
-                    style={{ marginTop: 4 }}
                     placeholder="sk-..."
                     value={settings.llm.api_key}
                     onChange={(e) => updateLlm({ api_key: e.target.value })}
@@ -258,84 +234,72 @@ export function PipelineView({ settings, onUpdate }: PipelineViewProps) {
               )}
 
               <div>
-                <label className="stat-label">Instrucciones de estilo (System prompt)</label>
+                <label className="field-label">System prompt (dictado)</label>
                 <textarea
                   className="textarea"
-                  style={{ marginTop: 4 }}
                   value={settings.llm.system_prompt}
                   onChange={(e) => updateLlm({ system_prompt: e.target.value })}
                 />
               </div>
 
               <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-                <button className="btn" disabled={testingLlm} onClick={() => void runLlmTest()}>
-                  <Wand2 size={14} />
+                <button
+                  className="btn btn-sm"
+                  disabled={testingLlm}
+                  onClick={() => void runLlmTest()}
+                >
                   {testingLlm ? "Probando..." : "Probar conexión"}
                 </button>
-                {llmStatus && (
-                  <span style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
-                    {llmStatus}
-                  </span>
-                )}
+                {llmStatus && <span className="row-meta">{llmStatus}</span>}
               </div>
             </div>
           )}
 
-          <div className="setting-row" style={{ marginTop: 14 }}>
-            <div className="setting-meta">
-              <h3>Auto-procesar sesiones al terminar</h3>
-              <p>
-                Al detener una reunión o subir un audio, genera automáticamente tu plantilla
-                favorita y la incluye en el Markdown exportado.
-              </p>
+          <div className="hairline-row">
+            <div className="row-main">
+              <div className="row-title">Auto-procesar sesiones al terminar</div>
+              <div className="row-sub">
+                Genera automáticamente un resumen e inclúyelo en el archivo .MD.
+              </div>
             </div>
             <button
               className={`toggle ${settings.auto_process_sessions ? "on" : ""}`}
-              aria-pressed={settings.auto_process_sessions}
               onClick={() => onUpdate({ auto_process_sessions: !settings.auto_process_sessions })}
             />
           </div>
 
           {settings.auto_process_sessions && (
-            <div className="setting-row">
-              <div className="setting-meta">
-                <h3>Plantilla automática por defecto</h3>
-                <p>Formato que se generará automáticamente tras cada sesión.</p>
+            <div className="hairline-row">
+              <div className="row-main">
+                <div className="row-title">Plantilla predeterminada</div>
               </div>
               <select
                 className="select"
-                style={{ width: 220 }}
+                style={{ width: 210 }}
                 value={settings.default_session_template}
                 onChange={(e) => onUpdate({ default_session_template: e.target.value })}
               >
                 <option value="executive_minutes">Minuta ejecutiva</option>
                 <option value="action_items">Tareas y acuerdos</option>
-                <option value="key_bullets">Puntos clave (compartir)</option>
+                <option value="key_bullets">Puntos clave</option>
                 <option value="clean_article">Redacción limpia</option>
                 <option value="study_notes">Notas de estudio</option>
               </select>
             </div>
           )}
         </div>
-      )}
+      </section>
 
-      {/* Interactive Sandbox */}
-      <div className="card">
-        <div className="card-header">
-          <div>
-            <div className="card-title">Simulador de limpieza en vivo</div>
-            <div className="card-subtitle">
-              Prueba cómo se transformará un dictado con tu configuración actual de reglas, snippets y
-              diccionario.
-            </div>
-          </div>
+      <section className="section-block">
+        <div className="section-bar">
+          <span className="section-title">Probar reglas</span>
           <button
-            className="btn btn-primary btn-sm"
+            className="btn btn-xs btn-primary"
             disabled={runningPreview}
             onClick={() => void runPreview()}
           >
-            <Play size={13} />
-            {runningPreview ? "Procesando..." : "Ejecutar prueba"}
+            <Play size={11} />
+            {runningPreview ? "Procesando..." : "Probar"}
           </button>
         </div>
 
@@ -346,24 +310,16 @@ export function PipelineView({ settings, onUpdate }: PipelineViewProps) {
         />
 
         {preview && (
-          <div style={{ marginTop: 12, display: "flex", flexDirection: "column", gap: 8 }}>
-            <div className="dictate-stage" style={{ minHeight: 0, padding: 14 }}>
-              <div className="dictate-live-text">{preview.final_text}</div>
-              <div className="lang-chips">
-                {preview.applied_steps.length === 0 ? (
-                  <span className="tag">Sin modificaciones (salida directa)</span>
-                ) : (
-                  preview.applied_steps.map((st) => (
-                    <span key={st} className="tag installed mono">
-                      {st}
-                    </span>
-                  ))
-                )}
-              </div>
+          <div className="inline-strip" style={{ flexDirection: "column", alignItems: "flex-start" }}>
+            <div style={{ color: "var(--ink-1)", fontSize: 13.5 }}>{preview.final_text}</div>
+            <div className="row-meta">
+              {preview.applied_steps.length === 0
+                ? "Sin cambios"
+                : preview.applied_steps.join(" · ")}
             </div>
           </div>
         )}
-      </div>
+      </section>
     </>
   );
 }

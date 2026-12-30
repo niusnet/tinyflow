@@ -1,17 +1,14 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import {
-  BookOpen,
+  AudioLines,
   Check,
-  Clock,
   Copy,
   Download,
-  Globe,
+  Layers,
   Mic,
-  Settings as SettingsIcon,
   Share2,
-  Sliders,
+  SlidersHorizontal,
   Square,
-  Users,
   X,
 } from "lucide-react";
 import { api, isTauriRuntime, listenEvent } from "./lib/tauriBridge";
@@ -33,19 +30,15 @@ import type {
   VocabularyData,
 } from "./lib/types";
 import type { ModelsEngineTab } from "./components/ModelsView";
+import type { SettingsSubTab } from "./components/SettingsView";
+import { HistoryView } from "./components/HistoryView";
 import { WebAudioStreamer } from "./lib/webAudioCapture";
 
-const HistoryView = lazy(() =>
-  import("./components/HistoryView").then((m) => ({ default: m.HistoryView }))
-);
 const ModelsView = lazy(() =>
   import("./components/ModelsView").then((m) => ({ default: m.ModelsView }))
 );
 const PillOverlay = lazy(() =>
   import("./components/PillOverlay").then((m) => ({ default: m.PillOverlay }))
-);
-const PipelineView = lazy(() =>
-  import("./components/PipelineView").then((m) => ({ default: m.PipelineView }))
 );
 const SessionsView = lazy(() =>
   import("./components/SessionsView").then((m) => ({ default: m.SessionsView }))
@@ -53,18 +46,8 @@ const SessionsView = lazy(() =>
 const SettingsView = lazy(() =>
   import("./components/SettingsView").then((m) => ({ default: m.SettingsView }))
 );
-const VocabularyView = lazy(() =>
-  import("./components/VocabularyView").then((m) => ({ default: m.VocabularyView }))
-);
 
-type TabId =
-  | "dictate"
-  | "sessions"
-  | "history"
-  | "vocabulary"
-  | "pipeline"
-  | "models"
-  | "settings";
+type TabId = "dictate" | "sessions" | "models" | "settings";
 
 const DEFAULT_BARS = [0.12, 0.2, 0.3, 0.42, 0.52, 0.62, 0.52, 0.42, 0.3, 0.2, 0.16, 0.12];
 
@@ -90,6 +73,11 @@ export function App() {
 
 function MainStudio() {
   const [tab, setTab] = useState<TabId>("dictate");
+  const [modelsInitialTab, setModelsInitialTab] = useState<ModelsEngineTab | undefined>(undefined);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsSubTab | undefined>(
+    undefined
+  );
+
   const [platform, setPlatform] = useState<PlatformInfo | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [vocabulary, setVocabulary] = useState<VocabularyData>({ dictionary: [], snippets: [] });
@@ -106,7 +94,6 @@ function MainStudio() {
   const [catalog, setCatalog] = useState<ModelCatalogOverview | null>(null);
   const [hfModels, setHfModels] = useState<HfModelStatus[]>([]);
   const [localLlms, setLocalLlms] = useState<LocalLlmStatus[]>([]);
-  const [modelsInitialTab, setModelsInitialTab] = useState<ModelsEngineTab | undefined>(undefined);
   const [devices, setDevices] = useState<AudioDeviceInfo[]>([]);
   const [outputDevices, setOutputDevices] = useState<AudioDeviceInfo[]>([]);
   const [downloads, setDownloads] = useState<Record<string, DownloadProgressEvent>>({});
@@ -128,9 +115,8 @@ function MainStudio() {
 
   useEffect(() => {
     mainRef.current?.scrollTo({ top: 0 });
-    if (tab !== "models") {
-      setModelsInitialTab(undefined);
-    }
+    if (tab !== "models") setModelsInitialTab(undefined);
+    if (tab !== "settings") setSettingsInitialTab(undefined);
   }, [tab]);
 
   const refreshHistoryAndStats = useCallback(async () => {
@@ -411,7 +397,6 @@ function MainStudio() {
     await copyLatest();
   };
 
-  // Auto-copy on Android/Web when manual dictation completes and toggle is ON
   useEffect(() => {
     if (status.state === "done" && status.final_text && settings?.auto_copy_transcript) {
       void api.copyText(status.final_text);
@@ -422,30 +407,28 @@ function MainStudio() {
   }, [status.state, status.final_text, settings?.auto_copy_transcript]);
 
   const installedPacksCount = catalog?.packs.filter((p) => p.installed).length ?? 0;
+  const activeHf = hfModels.find((m) => m.active)?.model ?? null;
+  const activeEngineLabel =
+    settings?.asr_engine === "tiny_asr" || !activeHf
+      ? `TinyASR · ${settings?.language === "auto" ? "AUTO" : (settings?.language ?? "es").toUpperCase()}`
+      : activeHf.name.split("(")[0].trim();
 
-  const navItems: Array<{ id: TabId; label: string; icon: typeof Mic; badge?: string }> = [
+  const hasReadyAsr =
+    settings?.asr_engine === "tiny_asr" ? installedPacksCount > 0 : Boolean(activeHf);
+
+  const navItems: Array<{ id: TabId; label: string; icon: typeof Mic; count?: number }> = [
     { id: "dictate", label: "Dictar", icon: Mic },
-    { id: "sessions", label: "Sesiones", icon: Users },
-    {
-      id: "history",
-      label: "Historial",
-      icon: Clock,
-      badge: history.length > 0 ? String(history.length) : undefined,
-    },
-    {
-      id: "vocabulary",
-      label: "Diccionario",
-      icon: BookOpen,
-      badge: String(vocabulary.dictionary.length + vocabulary.snippets.length),
-    },
-    { id: "pipeline", label: "Limpieza", icon: Sliders },
+    { id: "sessions", label: "Sesiones", icon: AudioLines },
     {
       id: "models",
-      label: "Idiomas",
-      icon: Globe,
-      badge: installedPacksCount > 0 ? String(installedPacksCount) : "0",
+      label: "Modelos",
+      icon: Layers,
+      count:
+        installedPacksCount +
+        hfModels.filter((m) => m.installed).length +
+        localLlms.filter((m) => m.installed).length,
     },
-    { id: "settings", label: "Ajustes", icon: SettingsIcon },
+    { id: "settings", label: "Ajustes", icon: SlidersHorizontal },
   ];
 
   return (
@@ -454,14 +437,13 @@ function MainStudio() {
       <aside className="sidebar">
         <div className="brand">
           <div className="brand-mark" aria-hidden="true">
-            <span style={{ height: 8 }} />
-            <span style={{ height: 15 }} />
-            <span style={{ height: 11 }} />
             <span style={{ height: 6 }} />
+            <span style={{ height: 13 }} />
+            <span style={{ height: 9 }} />
           </div>
           <div>
             <div className="brand-title">TinyFlow</div>
-            <div className="brand-sub">TinyASR · local</div>
+            <div className="brand-sub">v0.4.1 · local</div>
           </div>
         </div>
 
@@ -474,124 +456,87 @@ function MainStudio() {
                 className={`nav-item ${tab === item.id ? "active" : ""}`}
                 onClick={() => setTab(item.id)}
               >
-                <Icon size={16} />
+                <Icon size={15} />
                 <span>{item.label}</span>
-                {item.badge !== undefined && <span className="nav-badge">{item.badge}</span>}
+                {item.count !== undefined && item.count > 0 && (
+                  <span className="nav-count">{item.count}</span>
+                )}
               </button>
             );
           })}
         </nav>
 
         <div className="sidebar-footer">
-          <div className="hotkey-hint-card">
-            <div className="hotkey-hint-row">
-              <span>Dictar</span>
-              <span className="kbd">{settings?.shortcut ?? "Ctrl+Shift+Space"}</span>
-            </div>
-            <div className="hotkey-hint-row">
-              <span>Reunión</span>
-              <span className="kbd">{settings?.meeting_shortcut ?? "Ctrl+Shift+M"}</span>
-            </div>
+          <div className="shortcut-line">
+            <span>Dictar</span>
+            <span className="kbd">{settings?.shortcut ?? "Ctrl+Shift+Space"}</span>
+          </div>
+          <div className="shortcut-line">
+            <span>Sesión</span>
+            <span className="kbd">{settings?.meeting_shortcut ?? "Ctrl+Shift+M"}</span>
           </div>
         </div>
       </aside>
 
       {/* Main Content */}
       <main className="main-area" ref={mainRef}>
-        {!isTauriRuntime() && (
-          <div className="banner-notice">
-            <span>
-              <strong>Vista previa web:</strong> Ejecuta <span className="mono">npm run tauri dev</span>{" "}
-              (Windows/macOS/Linux) o <span className="mono">npm run tauri android dev</span> (Android)
-              para activar TinyASR nativo, micrófono real y atajos globales.
-            </span>
-          </div>
-        )}
-
-        {installedPacksCount === 0 && catalog && tab !== "models" && (
-          <div className="banner-notice">
-            <span>
-              Aún no has descargado ningún modelo de idioma (~32 MB). Descarga Español o Inglés para
-              empezar a dictar offline.
-            </span>
-            <button
-              className="btn btn-sm btn-primary"
-              onClick={() => {
-                setTab("models");
-                void handleDownloadModel("en-es-it-pt");
-              }}
-            >
-              <Download size={13} />
-              Descargar Español (32 MB)
-            </button>
-          </div>
-        )}
-
         {tab === "dictate" && settings && (
-          <>
-            <div className="page-header">
-              <div>
-                <h1>Dicta en cualquier lugar</h1>
-                <p>
-                  {isMobile
-                    ? "Voz a texto 100% local en Android con TinyASR. Toca el botón de abajo para dictar o ve a Sesiones para subir audios."
-                    : `Mantén pulsado ${settings.shortcut} en cualquier app, habla con naturalidad y suelta para pegar el texto limpio.`}
-                </p>
-              </div>
-
-              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+          <div className="workspace-narrow">
+            {/* Compact Utility Header */}
+            <div className="dictate-toolbar">
+              <div className="dictate-toolbar-group">
                 <button className="btn btn-sm" onClick={() => setTab("models")}>
-                  <Globe size={13} />
-                  {settings.language === "auto"
-                    ? "Auto (TinyLID)"
-                    : settings.language.toUpperCase()}
-                </button>
-                <button className="btn btn-sm" onClick={() => setTab("pipeline")}>
-                  <Sliders size={13} />
-                  {settings.pipeline_mode === "hybrid" ? "Híbrido" : "Directo"}
+                  <span className={`rec-dot ${hasReadyAsr ? "" : "off"}`} />
+                  {activeEngineLabel}
                 </button>
                 <button
-                  className={`btn btn-sm ${settings.auto_copy_transcript ? "btn-primary" : ""}`}
-                  title="Activar o desactivar copiado automático al portapapeles"
+                  className="btn btn-sm btn-ghost"
+                  onClick={() => {
+                    setSettingsInitialTab("pipeline");
+                    setTab("settings");
+                  }}
+                >
+                  {settings.pipeline_mode === "hybrid" ? "Limpieza híbrida" : "Salida directa"}
+                </button>
+              </div>
+
+              <div className="dictate-toolbar-group">
+                <button
+                  className={`btn btn-sm ${settings.auto_copy_transcript ? "btn-active-subtle" : "btn-ghost"}`}
+                  title="Copiar automáticamente al portapapeles al finalizar"
                   onClick={() =>
                     void updateSettings({ auto_copy_transcript: !settings.auto_copy_transcript })
                   }
                 >
-                  <Copy size={12} />
-                  Auto-copiar: {settings.auto_copy_transcript ? "ON" : "OFF"}
+                  Auto-copiar: {settings.auto_copy_transcript ? "Sí" : "No"}
                 </button>
+                {!isMobile && <span className="kbd desktop-only">{settings.shortcut}</span>}
               </div>
             </div>
 
-            {/* Hero Dictation Pad */}
-            <section className="card hero-dictate">
-              <div className="hero-top">
-                <div
-                  className={`status-chip ${
-                    isListening ? "listening" : isProcessing ? "processing" : "ready"
-                  }`}
+            {installedPacksCount === 0 && settings.asr_engine === "tiny_asr" && catalog && (
+              <div className="inline-strip warn">
+                <span>
+                  Descarga un idioma base (<strong>32 MB</strong>) para dictar sin conexión.
+                </span>
+                <button
+                  className="btn btn-sm btn-primary"
+                  onClick={() => {
+                    setTab("models");
+                    void handleDownloadModel("en-es-it-pt");
+                  }}
                 >
-                  <span className="status-dot" />
-                  {isListening
-                    ? "Escuchando en tiempo real..."
-                    : isProcessing
-                      ? status.message || "Refinando transcripción..."
-                      : installedPacksCount > 0
-                        ? "Listo · 100% en tu dispositivo"
-                        : "Falta descargar un idioma"}
-                </div>
-
-                {!isMobile && (
-                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                    <span className="stat-label">Atajo global</span>
-                    <span className="kbd">{settings.shortcut}</span>
-                  </div>
-                )}
+                  <Download size={13} />
+                  Descargar Español
+                </button>
               </div>
+            )}
 
-              <div className="dictate-stage">
+            {/* Focal Dictation Sheet */}
+            <section className={`dictate-sheet ${isListening ? "recording" : ""}`}>
+              <div className="dictate-canvas">
                 {isListening && partial?.full_preview ? (
-                  <div className="dictate-live-text">
+                  <div className="dictate-text">
                     <span>{partial.committed}</span>
                     {partial.committed && partial.open ? " " : ""}
                     <span>{partial.open}</span>
@@ -599,171 +544,93 @@ function MainStudio() {
                     <span className="tail">{partial.tail}</span>
                   </div>
                 ) : status.state === "error" && status.message ? (
-                  <div style={{ color: "var(--accent-rec)", fontSize: 13.5 }}>{status.message}</div>
+                  <div className="dictate-error">{status.message}</div>
                 ) : latestText ? (
-                  <div className="dictate-live-text">{latestText}</div>
+                  <div className="dictate-text">{latestText}</div>
                 ) : (
                   <div className="dictate-placeholder">
-                    {isMobile ? (
-                      <>
-                        Toca <strong>Dictar prueba</strong> o el botón flotante de abajo para dictar
-                        offline. Para grabar una reunión o subir un audio con hablantes, usa la
-                        pestaña <strong>Sesiones</strong>.
-                      </>
-                    ) : (
-                      <>
-                        Prueba dictar aquí ahora mismo, o cambia a cualquier otra app y usa{" "}
-                        <span className="kbd">{settings.shortcut}</span>. Para grabar una llamada o
-                        subir un audio con hablantes, usa la pestaña <strong>Sesiones</strong>.
-                      </>
+                    {isMobile
+                      ? "Toca Dictar para transcribir sin conexión."
+                      : `Mantén ${settings.shortcut} en cualquier app, o pulsa Dictar aquí.`}
+                  </div>
+                )}
+              </div>
+
+              <div className="dictate-bar">
+                <div className="dictate-bar-left">
+                  {!isListening ? (
+                    <button
+                      className="btn btn-record"
+                      disabled={isProcessing}
+                      onClick={() => void startManualDictation()}
+                    >
+                      <Mic size={14} />
+                      {isProcessing ? "Procesando..." : "Dictar"}
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        className="btn btn-record"
+                        onClick={() => void stopManualDictation()}
+                      >
+                        <Square size={12} fill="currentColor" />
+                        Detener
+                      </button>
+                      <button
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => void cancelManualDictation()}
+                      >
+                        <X size={13} />
+                        Cancelar
+                      </button>
+                      <div className="waveform-inline" aria-hidden="true">
+                        {bars.slice(0, 10).map((v, i) => (
+                          <span key={i} style={{ height: `${Math.round(4 + v * 17)}px` }} />
+                        ))}
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                {latestText && !isListening && (
+                  <div className="row-actions">
+                    <button className="btn btn-sm" onClick={() => void copyLatest()}>
+                      {copiedLatest ? (
+                        <Check size={13} color="var(--signal-ok)" />
+                      ) : (
+                        <Copy size={13} />
+                      )}
+                      {copiedLatest ? "Copiado" : "Copiar"}
+                    </button>
+                    {isMobile && (
+                      <button className="btn btn-sm" onClick={() => void shareLatest()}>
+                        <Share2 size={13} />
+                      </button>
                     )}
                   </div>
                 )}
-
-                <div className="dictate-controls">
-                  <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", maxWidth: "100%" }}>
-                    {!isListening ? (
-                      <button
-                        className="btn btn-record"
-                        disabled={isProcessing}
-                        onClick={() => void startManualDictation()}
-                      >
-                        <Mic size={15} />
-                        {isProcessing ? "Procesando..." : "Dictar prueba"}
-                      </button>
-                    ) : (
-                      <>
-                        <button
-                          className="btn btn-record"
-                          onClick={() => void stopManualDictation()}
-                        >
-                          <Square size={13} fill="currentColor" />
-                          Detener y limpiar
-                        </button>
-                        <button
-                          className="btn btn-ghost btn-sm"
-                          onClick={() => void cancelManualDictation()}
-                        >
-                          <X size={14} />
-                          Cancelar
-                        </button>
-                      </>
-                    )}
-
-                    {isListening && (
-                      <div className="waveform-inline" aria-hidden="true">
-                        {bars.map((v, i) => (
-                          <span key={i} style={{ height: `${Math.round(5 + v * 21)}px` }} />
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  {latestText && !isListening && (
-                    <div style={{ display: "flex", gap: 6 }}>
-                      <button className="btn btn-sm" onClick={() => void copyLatest()}>
-                        {copiedLatest ? (
-                          <Check size={13} color="var(--accent-ready)" />
-                        ) : (
-                          <Copy size={13} />
-                        )}
-                        {copiedLatest ? "Copiado" : "Copiar"}
-                      </button>
-                      {isMobile && (
-                        <button className="btn btn-sm" onClick={() => void shareLatest()}>
-                          <Share2 size={13} />
-                          Compartir
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
               </div>
             </section>
 
-            {/* Compact Stats Strip */}
-            <div className="stats-strip">
-              <div className="stat-tile">
-                <span className="stat-label">Palabras dictadas</span>
-                <span className="stat-value">{stats.total_words.toLocaleString()}</span>
-                <span className="stat-sub">{stats.words_today} hoy</span>
-              </div>
-              <div className="stat-tile">
-                <span className="stat-label">Velocidad media</span>
-                <span className="stat-value">{stats.average_wpm} WPM</span>
-                <span className="stat-sub">Tiempo real local</span>
-              </div>
-              <div className="stat-tile">
-                <span className="stat-label">Tiempo ahorrado</span>
-                <span className="stat-value">{stats.estimated_minutes_saved} min</span>
-                <span className="stat-sub">{stats.total_dictations} sesiones</span>
-              </div>
-              <div className="stat-tile">
-                <span className="stat-label">Idiomas instalados</span>
-                <span className="stat-value">{installedPacksCount}</span>
-                <span className="stat-sub">De 75 disponibles</span>
-              </div>
+            {/* Quiet Typographic Metrics Line (No orphan dots on mobile wrap) */}
+            <div className="metrics-line" style={{ gap: "6px 16px" }}>
+              <span>
+                <strong>{stats.words_today.toLocaleString()}</strong> hoy
+              </span>
+              <span>
+                <strong>{stats.average_wpm}</strong> WPM
+              </span>
+              <span>
+                <strong>{stats.estimated_minutes_saved}m</strong> ahorrados
+              </span>
+              <span>
+                <strong>{stats.total_words.toLocaleString()}</strong> totales
+              </span>
             </div>
 
-            {history.length > 0 && (
-              <div className="card">
-                <div className="card-header">
-                  <div>
-                    <div className="card-title">Dictados recientes</div>
-                    <div className="card-subtitle">Últimas transcripciones guardadas localmente.</div>
-                  </div>
-                  <button className="btn btn-sm btn-ghost" onClick={() => setTab("history")}>
-                    Ver todo →
-                  </button>
-                </div>
-                <div className="row-list">
-                  {history.slice(0, 3).map((item) => (
-                    <div className="model-row" key={item.id}>
-                      <div className="model-info">
-                        <div style={{ fontSize: 13.5, lineHeight: 1.45 }}>{item.final_text}</div>
-                        <div className="lang-chips">
-                          <span className="tag mono">{item.language.toUpperCase()}</span>
-                          <span className="tag mono">{item.word_count} pal.</span>
-                          <span className="tag mono">{item.wpm} WPM</span>
-                        </div>
-                      </div>
-                      <button
-                        className="btn btn-sm btn-ghost"
-                        onClick={() => void api.copyText(item.final_text)}
-                      >
-                        <Copy size={13} />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </>
-        )}
-
-        <Suspense fallback={<div className="empty-state">Cargando vista...</div>}>
-          {tab === "sessions" && settings && (
-            <SessionsView
-              settings={settings}
-              catalog={catalog}
-              localLlms={localLlms}
-              inputDevices={devices}
-              outputDevices={outputDevices}
-              isMobile={isMobile}
-              onUpdateSettings={(p) => void updateSettings(p)}
-              onDownloadModel={(id) => void handleDownloadModel(id)}
-              onOpenLocalLlmCatalog={() => {
-                setModelsInitialTab("local_llm");
-                setTab("models");
-              }}
-              onOpenPipelineSettings={() => setTab("pipeline")}
-            />
-          )}
-
-          {tab === "history" && (
+            {/* Integrated Searchable History */}
             <HistoryView
               history={history}
-              stats={stats}
               isMobile={isMobile}
               onDelete={async (id) => {
                 await api.deleteHistoryItem(id);
@@ -774,113 +641,91 @@ function MainStudio() {
                 await refreshHistoryAndStats();
               }}
             />
-          )}
+          </div>
+        )}
 
-          {tab === "vocabulary" && (
-            <VocabularyView vocabulary={vocabulary} onSave={handleSaveVocabulary} />
-          )}
-
-          {tab === "pipeline" && settings && (
-            <PipelineView settings={settings} onUpdate={updateSettings} />
+        <Suspense fallback={<div className="empty-state">Cargando...</div>}>
+          {tab === "sessions" && settings && (
+            <div className="workspace-wide">
+              <SessionsView
+                settings={settings}
+                catalog={catalog}
+                localLlms={localLlms}
+                inputDevices={devices}
+                outputDevices={outputDevices}
+                isMobile={isMobile}
+                onUpdateSettings={(p) => void updateSettings(p)}
+                onDownloadModel={(id) => void handleDownloadModel(id)}
+                onOpenLocalLlmCatalog={() => {
+                  setModelsInitialTab("local_llm");
+                  setTab("models");
+                }}
+                onOpenPipelineSettings={() => {
+                  setSettingsInitialTab("pipeline");
+                  setTab("settings");
+                }}
+              />
+            </div>
           )}
 
           {tab === "models" && settings && (
-            <ModelsView
-              catalog={catalog}
-              hfModels={hfModels}
-              localLlms={localLlms}
-              settings={settings}
-              downloads={downloads}
-              initialTab={modelsInitialTab}
-              onDownload={handleDownloadModel}
-              onDelete={handleDeleteModel}
-              onDownloadHfModel={handleDownloadHfModel}
-              onDeleteHfModel={handleDeleteHfModel}
-              onDownloadLocalLlm={handleDownloadLocalLlm}
-              onDeleteLocalLlm={handleDeleteLocalLlm}
-              onSelectLocalLlm={handleSelectLocalLlm}
-              onSelectAsrModel={handleSelectAsrModel}
-              onSelectLanguage={(code) => void updateSettings({ language: code })}
-            />
+            <div className="workspace-narrow">
+              <ModelsView
+                catalog={catalog}
+                hfModels={hfModels}
+                localLlms={localLlms}
+                settings={settings}
+                downloads={downloads}
+                initialTab={modelsInitialTab}
+                onDownload={handleDownloadModel}
+                onDelete={handleDeleteModel}
+                onDownloadHfModel={handleDownloadHfModel}
+                onDeleteHfModel={handleDeleteHfModel}
+                onDownloadLocalLlm={handleDownloadLocalLlm}
+                onDeleteLocalLlm={handleDeleteLocalLlm}
+                onSelectLocalLlm={handleSelectLocalLlm}
+                onSelectAsrModel={handleSelectAsrModel}
+                onSelectLanguage={(code) => void updateSettings({ language: code })}
+              />
+            </div>
           )}
 
           {tab === "settings" && settings && (
-            <SettingsView
-              settings={settings}
-              devices={devices}
-              outputDevices={outputDevices}
-              platform={platform}
-              onUpdate={updateSettings}
-            />
+            <div className="workspace-narrow">
+              <SettingsView
+                settings={settings}
+                vocabulary={vocabulary}
+                devices={devices}
+                outputDevices={outputDevices}
+                platform={platform}
+                initialTab={settingsInitialTab}
+                onUpdate={updateSettings}
+                onSaveVocabulary={handleSaveVocabulary}
+                onOpenLocalLlmCatalog={() => {
+                  setModelsInitialTab("local_llm");
+                  setTab("models");
+                }}
+              />
+            </div>
           )}
         </Suspense>
       </main>
 
-      {/* Android / Mobile Floating Voice Pill */}
-      <div className="mobile-fab-pill">
-        <div className="mobile-fab-inner">
-          {isListening ? (
-            <>
-              <div className="pill-wave" style={{ height: 22 }}>
-                {bars.slice(0, 8).map((v, i) => (
-                  <span key={i} style={{ height: `${Math.round(4 + v * 18)}px` }} />
-                ))}
-              </div>
-              <div className="pill-body">
-                <div className="pill-caption">
-                  {partial?.full_preview || "Escuchando..."}
-                </div>
-              </div>
-              <button
-                className="btn btn-record btn-sm"
-                onClick={() => void stopManualDictation()}
-              >
-                <Square size={12} fill="currentColor" />
-                Listo
-              </button>
-            </>
-          ) : (
-            <>
-              <div className="pill-body">
-                <div className="pill-caption" style={{ fontSize: 12.5 }}>
-                  TinyASR · {(settings?.language ?? "es").toUpperCase()}
-                </div>
-                <div className="pill-sub">Toca para dictar offline</div>
-              </div>
-              <button
-                className="btn btn-record btn-sm"
-                disabled={isProcessing}
-                onClick={() => void startManualDictation()}
-              >
-                <Mic size={14} />
-                {isProcessing ? "..." : "Dictar"}
-              </button>
-            </>
-          )}
-        </div>
-      </div>
-
-      {/* Android / Mobile Bottom Navigation */}
-      <nav className="mobile-bar" aria-label="Navegación móvil">
-        {(
-          [
-            ["dictate", "Dictar", Mic],
-            ["sessions", "Sesiones", Users],
-            ["history", "Historial", Clock],
-            ["pipeline", "Limpieza", Sliders],
-            ["models", "Idiomas", Globe],
-            ["settings", "Ajustes", SettingsIcon],
-          ] as Array<[TabId, string, typeof Mic]>
-        ).map(([id, label, Icon]) => (
-          <button
-            key={id}
-            className={`mobile-tab ${tab === id ? "active" : ""}`}
-            onClick={() => setTab(id)}
-          >
-            <Icon size={17} />
-            <span>{label}</span>
-          </button>
-        ))}
+      {/* Clean 4-Tab Mobile Bottom Bar */}
+      <nav className="mobile-bar" aria-label="Navegación">
+        {navItems.map((item) => {
+          const Icon = item.icon;
+          return (
+            <button
+              key={item.id}
+              className={`mobile-tab ${tab === item.id ? "active" : ""}`}
+              onClick={() => setTab(item.id)}
+            >
+              <Icon size={18} />
+              <span>{item.label}</span>
+            </button>
+          );
+        })}
       </nav>
     </div>
   );
