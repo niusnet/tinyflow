@@ -59,6 +59,8 @@ export function PillOverlay() {
         ? "MANTÉN"
         : "DICTANDO";
 
+  const isWaveState = status.state === "listening" || status.state === "idle";
+
   const caption =
     status.state === "error"
       ? status.message || "Error de dictado"
@@ -66,19 +68,34 @@ export function PillOverlay() {
         ? status.message || "Refinando con TinyASR..."
         : status.state === "done"
           ? status.final_text || "Texto insertado"
-          : partial?.full_preview || status.message || "Escuchando...";
+          : partial?.full_preview ||
+            status.message ||
+            (status.state === "listening"
+              ? "Escuchando..."
+              : "Mantén pulsado el atajo para dictar...");
+
+  const stateLabel =
+    status.state === "listening"
+      ? modeBadge
+      : status.state === "processing"
+        ? "PROCESANDO"
+        : status.state === "done"
+          ? "PEGADO"
+          : status.state === "idle"
+            ? "LISTO"
+            : "ERROR";
 
   return (
     <div className="pill-viewport" data-tauri-drag-region>
       <div className="pill-capsule" data-tauri-drag-region>
-        {status.state === "listening" && (
+        {isWaveState && (
           <div className="pill-wave" aria-hidden="true">
             {bars.slice(0, 10).map((level, idx) => (
               <span
                 key={idx}
                 style={{
                   height: `${Math.round(5 + level * 22)}px`,
-                  opacity: 0.55 + level * 0.45,
+                  opacity: status.state === "listening" ? 0.55 + level * 0.45 : 0.45,
                 }}
               />
             ))}
@@ -108,19 +125,11 @@ export function PillOverlay() {
           <div className="pill-sub">
             <span>{status.language.toUpperCase()}</span>
             <span>·</span>
-            <span>
-              {status.state === "listening"
-                ? modeBadge
-                : status.state === "processing"
-                  ? "PROCESANDO"
-                  : status.state === "done"
-                    ? "PEGADO"
-                    : "AVISO"}
-            </span>
+            <span>{stateLabel}</span>
           </div>
         </div>
 
-        {status.state === "listening" && (
+        {isWaveState && (
           <button
             className="pill-close"
             title="Cancelar dictado"

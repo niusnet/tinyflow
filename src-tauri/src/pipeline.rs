@@ -34,15 +34,15 @@ pub async fn process_transcript(
     match settings.pipeline_mode {
         PipelineMode::Direct => {
             if settings.apply_snippets_in_direct {
-                let (next, changed) = apply_snippets(&text, vocab);
-                if changed {
-                    text = next;
-                    applied_steps.push("snippets".to_string());
-                }
                 let (next, changed) = apply_dictionary_replacements(&text, vocab);
                 if changed {
                     text = next;
                     applied_steps.push("dictionary".to_string());
+                }
+                let (next, changed) = apply_snippets(&text, vocab);
+                if changed {
+                    text = next;
+                    applied_steps.push("snippets".to_string());
                 }
             }
             PipelineOutput {
@@ -53,18 +53,18 @@ pub async fn process_transcript(
             }
         }
         PipelineMode::Hybrid => {
-            // 1. Voice Snippets
-            let (next, changed) = apply_snippets(&text, vocab);
-            if changed {
-                text = next;
-                applied_steps.push("snippets".to_string());
-            }
-
-            // 2. Personal Dictionary alias & casing normalization
+            // 1. Personal Dictionary alias & casing normalization (before snippets so emails/URLs stay intact)
             let (next, changed) = apply_dictionary_replacements(&text, vocab);
             if changed {
                 text = next;
                 applied_steps.push("dictionary".to_string());
+            }
+
+            // 2. Voice Snippets
+            let (next, changed) = apply_snippets(&text, vocab);
+            if changed {
+                text = next;
+                applied_steps.push("snippets".to_string());
             }
 
             // 3. Fast local rule-based cleanup (100% offline, <1ms)

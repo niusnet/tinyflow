@@ -87,6 +87,11 @@ function MainStudio() {
   const [copiedLatest, setCopiedLatest] = useState(false);
 
   const webStreamerRef = useRef<WebAudioStreamer | null>(null);
+  const mainRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    mainRef.current?.scrollTo({ top: 0 });
+  }, [tab]);
 
   const refreshHistoryAndStats = useCallback(async () => {
     const [h, st] = await Promise.all([api.getHistory(), api.getStats()]);
@@ -346,7 +351,7 @@ function MainStudio() {
       </aside>
 
       {/* Main Content */}
-      <main className="main-area">
+      <main className="main-area" ref={mainRef}>
         {!isTauriRuntime() && (
           <div className="banner-notice">
             <span>
@@ -666,7 +671,8 @@ function MainStudio() {
           [
             ["dictate", "Dictar", Mic],
             ["history", "Historial", Clock],
-            ["vocabulary", "Diccionario", BookOpen],
+            ["vocabulary", "Vocab.", BookOpen],
+            ["pipeline", "Limpieza", Sliders],
             ["models", "Idiomas", Globe],
             ["settings", "Ajustes", SettingsIcon],
           ] as Array<[TabId, string, typeof Mic]>
@@ -676,7 +682,7 @@ function MainStudio() {
             className={`mobile-tab ${tab === id ? "active" : ""}`}
             onClick={() => setTab(id)}
           >
-            <Icon size={18} />
+            <Icon size={17} />
             <span>{label}</span>
           </button>
         ))}
