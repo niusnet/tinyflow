@@ -81,6 +81,7 @@ function MainStudio() {
   });
   const [catalog, setCatalog] = useState<ModelCatalogOverview | null>(null);
   const [devices, setDevices] = useState<AudioDeviceInfo[]>([]);
+  const [outputDevices, setOutputDevices] = useState<AudioDeviceInfo[]>([]);
   const [downloads, setDownloads] = useState<Record<string, DownloadProgressEvent>>({});
 
   const [status, setStatus] = useState<DictationStatusEvent>({
@@ -117,7 +118,7 @@ function MainStudio() {
     let unlisteners: Array<() => void> = [];
 
     void (async () => {
-      const [plat, cfg, vocab, hist, st, cat, devs, curStatus] = await Promise.all([
+      const [plat, cfg, vocab, hist, st, cat, devs, outDevs, curStatus] = await Promise.all([
         api.getPlatformInfo(),
         api.getSettings(),
         api.getVocabulary(),
@@ -125,6 +126,7 @@ function MainStudio() {
         api.getStats(),
         api.listModels(),
         api.listAudioDevices(),
+        api.listOutputAudioDevices(),
         api.getDictationStatus(),
       ]);
       setPlatform(plat);
@@ -134,6 +136,7 @@ function MainStudio() {
       setStats(st);
       setCatalog(cat);
       setDevices(devs);
+      setOutputDevices(outDevs);
       setStatus(curStatus);
       if (hist[0]) setLatestText(hist[0].final_text);
 
@@ -606,6 +609,8 @@ function MainStudio() {
           <SessionsView
             settings={settings}
             catalog={catalog}
+            inputDevices={devices}
+            outputDevices={outputDevices}
             isMobile={isMobile}
             onUpdateSettings={(p) => void updateSettings(p)}
             onDownloadModel={(id) => void handleDownloadModel(id)}
@@ -651,6 +656,7 @@ function MainStudio() {
           <SettingsView
             settings={settings}
             devices={devices}
+            outputDevices={outputDevices}
             platform={platform}
             onUpdate={updateSettings}
           />

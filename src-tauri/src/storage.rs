@@ -108,6 +108,18 @@ impl Default for LlmConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionAudioSource {
+    /// Capture both Microphone (Tú) and System Output Audio (Llamada) simultaneously
+    #[default]
+    Both,
+    /// Capture only the selected Microphone input
+    MicOnly,
+    /// Capture only the selected System Output audio (WASAPI Loopback on Windows 11)
+    SystemOnly,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -119,6 +131,8 @@ pub struct Settings {
     /// Fallback language when TinyLID is uncertain or not installed
     pub fallback_language: String,
     pub microphone: Option<String>,
+    pub system_audio_device: Option<String>,
+    pub session_audio_source: SessionAudioSource,
     pub capture_system_audio: bool,
     pub pipeline_mode: PipelineMode,
     pub remove_fillers: bool,
@@ -161,6 +175,8 @@ impl Default for Settings {
             language: "es".to_string(),
             fallback_language: "es".to_string(),
             microphone: None,
+            system_audio_device: None,
+            session_audio_source: SessionAudioSource::Both,
             capture_system_audio: true,
             pipeline_mode: PipelineMode::Hybrid,
             remove_fillers: true,

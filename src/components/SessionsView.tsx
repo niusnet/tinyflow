@@ -17,10 +17,12 @@ import {
 } from "lucide-react";
 import { api, isTauriRuntime, listenEvent } from "../lib/tauriBridge";
 import type {
+  AudioDeviceInfo,
   AudioLevelEvent,
   DiarizationMode,
   MeetingStatusEvent,
   ModelCatalogOverview,
+  SessionAudioSource,
   SessionRecord,
   Settings,
 } from "../lib/types";
@@ -29,6 +31,8 @@ import { WebAudioStreamer } from "../lib/webAudioCapture";
 interface SessionsViewProps {
   settings: Settings;
   catalog: ModelCatalogOverview | null;
+  inputDevices: AudioDeviceInfo[];
+  outputDevices: AudioDeviceInfo[];
   isMobile: boolean;
   onUpdateSettings: (patch: Partial<Settings>) => void;
   onDownloadModel: (id: string) => void;
@@ -87,6 +91,8 @@ const DIARIZATION_LABELS: Record<DiarizationMode, { title: string; desc: string 
 export function SessionsView({
   settings,
   catalog,
+  inputDevices,
+  outputDevices,
   isMobile,
   onUpdateSettings,
   onDownloadModel,
@@ -383,19 +389,94 @@ export function SessionsView({
           </div>
         </div>
 
-        {/* Diarization Engine Selector (All 3 Options!) + Auto-copy toggle */}
+        {/* Audio Source & Device Selectors (Entrada / Salida / Ambos) + Diarization + Auto-copy */}
         <div style={{ marginTop: 16, paddingTop: 14, borderTop: "1px solid var(--border-subtle)" }}>
-          <div className="setting-row" style={{ paddingTop: 0 }}>
+          {!isMobile && (
+            <>
+              <div className="setting-row" style={{ paddingTop: 0 }}>
+                <div className="setting-meta">
+                  <h3>Fuente de audio para sesiones</h3>
+                  <p>
+                    Elige si quieres escuchar tu micrófono, el audio que sale del equipo (llamadas,
+                    videos, webinars) o ambos en pistas separadas.
+                  </p>
+                </div>
+                <div className="segmented">
+                  {(
+                    [
+                      ["both", "Ambos (Mic + Salida)"],
+                      ["mic_only", "Solo Micrófono"],
+                      ["system_only", "Solo Salida"],
+                    ] as Array<[SessionAudioSource, string]>
+                  ).map(([src, label]) => (
+                    <button
+                      key={src}
+                      className={settings.session_audio_source === src ? "active" : ""}
+                      onClick={() =>
+                        onUpdateSettings({
+                          session_audio_source: src,
+                          capture_system_audio: src !== "mic_only",
+                        })
+                      }
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="form-grid-2" style={{ padding: "10px 0 14px", borderBottom: "1px solid var(--border-subtle)" }}>
+                <div>
+                  <label className="stat-label">Entrada (Micrófono)</label>
+                  <select
+                    className="select"
+                    style={{ marginTop: 4 }}
+                    disabled={settings.session_audio_source === "system_only"}
+                    value={settings.microphone ?? ""}
+                    onChange={(e) => onUpdateSettings({ microphone: e.target.value || null })}
+                  >
+                    <option value="">Micrófono predeterminado</option>
+                    {inputDevices.map((d) => (
+                      <option key={d.name} value={d.name}>
+                        {d.name} {d.is_default ? "(Predeterminado)" : ""}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="stat-label">Salida del equipo (Altavoces / Audífonos / Loopback)</label>
+                  <select
+                    className="select"
+                    style={{ marginTop: 4 }}
+                    disabled={settings.session_audio_source === "mic_only"}
+                    value={settings.system_audio_device ?? ""}
+                    onChange={(e) =>
+                      onUpdateSettings({ system_audio_device: e.target.value || null })
+                    }
+                  >
+                    <option value="">Salida predeterminada del sistema</option>
+                    {outputDevices.map((d) => (
+                      <option key={d.name} value={d.name}>
+                        {d.name} {d.is_default ? "(Predeterminado)" : ""}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            </>
+          )}
+
+          <div className="setting-row" style={{ paddingTop: isMobile ? 0 : 12 }}>
             <div className="setting-meta">
               <h3>Motor de detección de hablantes (Diarización)</h3>
               <p>{DIARIZATION_LABELS[settings.diarization_mode].desc}</p>
             </div>
-            <div className="segmented" style={{ flexWrap: "wrap" }}>
+            <div className="segmented">
               {(
                 [
-                  ["neural_local", "1. Neural Local"],
-                  ["lightweight_acoustic", "2. Ligero (0 MB)"],
-                  ["external_api", "3. API Externa"],
+                  ["neural_local", "1. Neural"],
+                  ["lightweight_acoustic", "2. Ligero"],
+                  ["external_api", "3. API"],
                 ] as Array<[DiarizationMode, string]>
               ).map(([mode, label]) => (
                 <button

@@ -44,6 +44,8 @@ let mockSettings: Settings = {
   language: "es",
   fallback_language: "es",
   microphone: null,
+  system_audio_device: null,
+  session_audio_source: "both",
   capture_system_audio: true,
   pipeline_mode: "hybrid",
   remove_fillers: true,
@@ -459,7 +461,17 @@ export const api = {
   },
   async listAudioDevices(): Promise<AudioDeviceInfo[]> {
     if (isTauriRuntime()) return tauriInvoke("list_audio_devices");
-    return [{ name: "Micrófono predeterminado del sistema", is_default: true }];
+    return [
+      { name: "Micrófono predeterminado del sistema", is_default: true },
+      { name: "Micrófono USB / Auriculares", is_default: false },
+    ];
+  },
+  async listOutputAudioDevices(): Promise<AudioDeviceInfo[]> {
+    if (isTauriRuntime()) return tauriInvoke("list_output_audio_devices");
+    return [
+      { name: "Altavoces / Salida predeterminada (WASAPI Loopback)", is_default: true },
+      { name: "Audífonos Bluetooth", is_default: false },
+    ];
   },
   async startDictation(autoPaste: boolean): Promise<void> {
     if (isTauriRuntime()) return tauriInvoke("start_dictation", { autoPaste });

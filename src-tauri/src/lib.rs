@@ -515,30 +515,47 @@ fn begin_meeting_session(
     let sys_buf = Arc::new(Mutex::new(Vec::<f32>::new()));
     let stop_flag = Arc::new(AtomicBool::new(false));
 
-    let (mic_capture, sys_capture, has_sys) = if use_native_audio {
-        // Track A: Microphone (Tú)
-        let (mic_tx, mic_rx) = mpsc::channel::<Vec<f32>>();
-        let mic_buf_bg = mic_buf.clone();
-        std::thread::spawn(move || {
-            while let Ok(chunk) = mic_rx.recv() {
-                if let Ok(mut b) = mic_buf_bg.lock() {
-                    b.extend_from_slice(&chunk);
-                }
-            }
-        });
-        let app_lvl = app.clone();
-        let last_emit = Arc::new(Mutex::new(std::time::Instant::now()));
-        let mic_cap = audio::start_capture(settings.microphone.as_deref(), mic_tx, move |ev| {
-            if let Ok(mut t) = last_emit.lock() {
-                if t.elapsed().as_millis() >= 60 {
-                    *t = std::time::Instant::now();
-                    let _ = app_lvl.emit("meeting-audio-level", ev);
-                }
-            }
-        })?;
+    let want_mic = matches!(
+        settings.session_audio_source,
+        crate::storage::SessionAudioSource::Both | crate::storage::SessionAudioSource::MicOnly
+    );
+    let want_sys = matches!(
+        settings.session_audio_source,
+        crate::storage::SessionAudioSource::Both | crate::storage::SessionAudioSource::SystemOnly
+    ) && settings.capture_system_audio;
 
-        // Track B: Optional System Loopback (Windows 11 WASAPI Loopback / Monitor)
-        let sys_cap = if settings.capture_system_audio {
+    let (mic_capture, sys_capture, has_sys) = if use_native_audio {
+        // Track A: Selected Microphone input (Tú)
+        let mic_cap = if want_mic {
+            let (mic_tx, mic_rx) = mpsc::channel::<Vec<f32>>();
+            let mic_buf_bg = mic_buf.clone();
+            std::thread::spawn(move || {
+                while let Ok(chunk) = mic_rx.recv() {
+                    if let Ok(mut b) = mic_buf_bg.lock() {
+                        b.extend_from_slice(&chunk);
+                    }
+                }
+            });
+            let app_lvl = app.clone();
+            let last_emit = Arc::new(Mutex::new(std::time::Instant::now()));
+            Some(audio::start_capture(
+                settings.microphone.as_deref(),
+                mic_tx,
+                move |ev| {
+                    if let Ok(mut t) = last_emit.lock() {
+                        if t.elapsed().as_millis() >= 60 {
+                            *t = std::time::Instant::now();
+                            let _ = app_lvl.emit("meeting-audio-level", ev);
+                        }
+                    }
+                },
+            )?)
+        } else {
+            None
+        };
+
+        // Track B: Selected System Output Audio (Windows 11 WASAPI Loopback / Monitor)
+        let sys_cap = if want_sys {
             let (sys_tx, sys_rx) = mpsc::channel::<Vec<f32>>();
             let sys_buf_bg = sys_buf.clone();
             std::thread::spawn(move || {
@@ -548,12 +565,36 @@ fn begin_meeting_session(
                     }
                 }
             });
-            audio::start_system_loopback_capture(sys_tx, |_| {}).unwrap_or(None)
+            let app_lvl_sys = app.clone();
+            let emit_sys_lvl = !want_mic;
+            let last_emit_sys = Arc::new(Mutex::new(std::time::Instant::now()));
+            audio::start_system_loopback_capture(
+                settings.system_audio_device.as_deref(),
+                sys_tx,
+                move |ev| {
+                    if emit_sys_lvl {
+                        if let Ok(mut t) = last_emit_sys.lock() {
+                            if t.elapsed().as_millis() >= 60 {
+                                *t = std::time::Instant::now();
+                                let _ = app_lvl_sys.emit("meeting-audio-level", ev);
+                            }
+                        }
+                    }
+                },
+            )?
         } else {
             None
         };
+
+        if mic_cap.is_none() && sys_cap.is_none() {
+            return Err(
+                "No se pudo abrir el dispositivo de salida seleccionado (WASAPI Loopback / Monitor). Selecciona otro dispositivo o activa el Micrófono."
+                    .to_string(),
+            );
+        }
+
         let has_sys = sys_cap.is_some();
-        (Some(mic_cap), sys_cap, has_sys)
+        (mic_cap, sys_cap, has_sys)
     } else {
         (None, None, false)
     };
@@ -904,6 +945,11 @@ fn delete_model(state: State<'_, AppState>, id: String) -> Result<(), String> {
 #[tauri::command]
 fn list_audio_devices() -> Vec<AudioDeviceInfo> {
     audio::list_input_devices()
+}
+
+#[tauri::command]
+fn list_output_audio_devices() -> Vec<AudioDeviceInfo> {
+    audio::list_output_devices()
 }
 
 #[tauri::command]
@@ -1435,6 +1481,7 @@ pub fn run() {
             download_model,
             delete_model,
             list_audio_devices,
+            list_output_audio_devices,
             start_dictation,
             start_pcm_dictation,
             push_pcm_chunk,

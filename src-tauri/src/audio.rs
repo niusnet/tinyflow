@@ -60,6 +60,68 @@ pub fn list_input_devices() -> Vec<AudioDeviceInfo> {
     }]
 }
 
+/// Lists available system audio output / loopback devices (e.g. Headphones, Speakers, HDMI on Windows 11;
+/// Monitor/Loopback/BlackHole inputs on Linux/macOS).
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn list_output_devices() -> Vec<AudioDeviceInfo> {
+    use cpal::traits::{DeviceTrait, HostTrait};
+
+    let host = cpal::default_host();
+    let mut out = Vec::new();
+
+    #[cfg(target_os = "windows")]
+    {
+        let default_name = host.default_output_device().and_then(|d| d.name().ok());
+        if let Ok(devices) = host.output_devices() {
+            for dev in devices {
+                if let Ok(name) = dev.name() {
+                    let is_default = default_name.as_deref() == Some(name.as_str());
+                    out.push(AudioDeviceInfo { name, is_default });
+                }
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let default_name = host.default_output_device().and_then(|d| d.name().ok());
+        if let Ok(devices) = host.input_devices() {
+            for dev in devices {
+                if let Ok(name) = dev.name() {
+                    let low = name.to_lowercase();
+                    if low.contains("monitor")
+                        || low.contains("loopback")
+                        || low.contains("blackhole")
+                        || low.contains("stereo mix")
+                    {
+                        out.push(AudioDeviceInfo {
+                            is_default: out.is_empty(),
+                            name,
+                        });
+                    }
+                }
+            }
+        }
+        if out.is_empty() {
+            if let Ok(devices) = host.output_devices() {
+                for dev in devices {
+                    if let Ok(name) = dev.name() {
+                        let is_default = default_name.as_deref() == Some(name.as_str());
+                        out.push(AudioDeviceInfo { name, is_default });
+                    }
+                }
+            }
+        }
+    }
+
+    out
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub fn list_output_devices() -> Vec<AudioDeviceInfo> {
+    Vec::new()
+}
+
 /// Starts capturing audio via native `cpal` on Desktop (macOS, Windows, Linux).
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn start_capture(
@@ -225,12 +287,14 @@ fn handle_samples(
 /// Returns `Ok(None)` gracefully if system loopback isn't available on the host OS.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn start_system_loopback_capture(
+    preferred_output: Option<&str>,
     pcm_tx: Sender<Vec<f32>>,
     level_cb: impl Fn(AudioLevelEvent) + Send + Sync + 'static,
 ) -> Result<Option<AudioCapture>, String> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     use cpal::SampleFormat;
 
+    let preferred = preferred_output.map(|s| s.to_string());
     let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<bool, String>>(1);
     let (stop_tx, stop_rx) = std::sync::mpsc::sync_channel::<()>(1);
     let level_cb = std::sync::Arc::new(level_cb);
@@ -239,23 +303,36 @@ pub fn start_system_loopback_capture(
         let init_result = (|| -> Result<Option<cpal::Stream>, String> {
             let host = cpal::default_host();
 
-            // On Windows 11, opening an input stream on default_output_device() uses WASAPI Loopback natively!
+            // On Windows 11, opening an input stream on any output device uses WASAPI Loopback natively!
             #[cfg(target_os = "windows")]
-            let maybe_device = host.default_output_device();
+            let maybe_device = if let Some(target_name) = preferred.as_deref().filter(|s| !s.trim().is_empty()) {
+                host.output_devices()
+                    .ok()
+                    .and_then(|mut devs| devs.find(|d| d.name().ok().as_deref() == Some(target_name)))
+                    .or_else(|| host.default_output_device())
+            } else {
+                host.default_output_device()
+            };
 
-            // On Linux/macOS, look for a PipeWire/PulseAudio monitor or BlackHole/Loopback virtual input
+            // On Linux/macOS, match the chosen monitor/loopback device or auto-detect one
             #[cfg(not(target_os = "windows"))]
-            let maybe_device = host.input_devices().ok().and_then(|mut devs| {
-                devs.find(|d| {
-                    d.name().ok().is_some_and(|n| {
-                        let low = n.to_lowercase();
-                        low.contains("monitor")
-                            || low.contains("loopback")
-                            || low.contains("blackhole")
-                            || low.contains("stereo mix")
+            let maybe_device = if let Some(target_name) = preferred.as_deref().filter(|s| !s.trim().is_empty()) {
+                host.input_devices()
+                    .ok()
+                    .and_then(|mut devs| devs.find(|d| d.name().ok().as_deref() == Some(target_name)))
+            } else {
+                host.input_devices().ok().and_then(|mut devs| {
+                    devs.find(|d| {
+                        d.name().ok().is_some_and(|n| {
+                            let low = n.to_lowercase();
+                            low.contains("monitor")
+                                || low.contains("loopback")
+                                || low.contains("blackhole")
+                                || low.contains("stereo mix")
+                        })
                     })
                 })
-            });
+            };
 
             let Some(device) = maybe_device else {
                 return Ok(None);
@@ -347,6 +424,7 @@ pub fn start_system_loopback_capture(
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub fn start_system_loopback_capture(
+    _preferred_output: Option<&str>,
     _pcm_tx: Sender<Vec<f32>>,
     _level_cb: impl Fn(AudioLevelEvent) + Send + Sync + 'static,
 ) -> Result<Option<AudioCapture>, String> {

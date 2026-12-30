@@ -14,6 +14,7 @@ import type {
 interface SettingsViewProps {
   settings: Settings;
   devices: AudioDeviceInfo[];
+  outputDevices: AudioDeviceInfo[];
   platform: PlatformInfo | null;
   onUpdate: (patch: Partial<Settings>) => void;
 }
@@ -24,6 +25,7 @@ const MEETING_PRESETS = ["Ctrl+Shift+M", "Alt+M", "Ctrl+Alt+R", "F9"];
 export function SettingsView({
   settings,
   devices,
+  outputDevices,
   platform,
   onUpdate,
 }: SettingsViewProps) {
@@ -443,6 +445,31 @@ export function SettingsView({
             ))}
           </select>
         </div>
+
+        {!isMobile && (
+          <div className="setting-row">
+            <div className="setting-meta">
+              <h3>Dispositivo de salida (Audio del sistema / Loopback)</h3>
+              <p>
+                Selecciona qué altavoces o audífonos escuchar durante llamadas y sesiones (WASAPI
+                Loopback en Windows 11).
+              </p>
+            </div>
+            <select
+              className="select"
+              style={{ maxWidth: 280 }}
+              value={settings.system_audio_device ?? ""}
+              onChange={(e) => onUpdate({ system_audio_device: e.target.value || null })}
+            >
+              <option value="">Salida predeterminada del sistema</option>
+              {outputDevices.map((d) => (
+                <option key={d.name} value={d.name}>
+                  {d.name} {d.is_default ? "(Predeterminado)" : ""}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
 
         <div className="setting-row">
           <div className="setting-meta">

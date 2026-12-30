@@ -23,6 +23,12 @@ Funciona en **Windows 11**, **macOS**, **Linux** y **Android** con el mismo núc
 - **Pipeline de limpieza configurable (Directo o Híbrido)**:
   - **Directo**: salida puntual de TinyASR sin alterar.
   - **Híbrido**: expansión de **Snippets por voz** (`"mi correo"` → tu correo), diccionario personal, eliminación local de muletillas/repeticiones/autocorrecciones (<1 ms offline) + soporte opcional de **Ollama local** o cualquier **API compatible con OpenAI**.
+- **Sesiones, Llamadas y Subida de Audios con Hablantes (v0.2.0)**:
+  - **Fuente de audio seleccionable**: elige **Ambos (Micrófono + Audio del sistema)**, **Solo Micrófono** o **Solo Salida** (YouTube, webinars, podcasts) y selecciona exactamente qué **dispositivo de entrada** y qué **dispositivo de salida** (audífonos, altavoces, WASAPI Loopback en Windows 11) quieres escuchar.
+  - **Subida de archivos** (`.mp3`, `.wav`, `.m4a`, `.ogg`, `.flac`, `.mp4`) decodificados en Rust puro (`symphonia`, sin FFmpeg).
+  - **3 motores de diarización**: 1) Neural Local (`WeSpeaker ResNet34 ONNX` vía `tract-onnx`), 2) Ligero (`0 MB extra`, doble pista + clustering acústico MFCC/F0), 3) API externa opcional (Deepgram o endpoint propio).
+  - **Atajo global propio para reuniones** (`Ctrl+Shift+M` en Windows 11), hablantes renombrables y exportación directa en `.md`, `.txt`, `.srt` y `.json`.
+- **Copiado automático opcional**: interruptor ON/OFF para copiar automáticamente al portapapeles cada dictado o transcripción al terminar.
 - **Historial con búsqueda y estadísticas**:
   - Velocidad media (WPM), tiempo ahorrado, racha diaria y comparativa original vs. texto limpio.
 - **Soporte Android**:

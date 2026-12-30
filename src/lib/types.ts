@@ -4,6 +4,7 @@ export type PasteMode = "clipboard_paste" | "direct_type" | "clipboard_only";
 export type LlmProvider = "none" | "ollama" | "open_ai_compatible";
 export type DiarizationMode = "neural_local" | "lightweight_acoustic" | "external_api";
 export type DiarizationApiProvider = "deepgram" | "custom_endpoint";
+export type SessionAudioSource = "both" | "mic_only" | "system_only";
 
 export interface PlatformInfo {
   os: string;
@@ -35,6 +36,8 @@ export interface Settings {
   language: string;
   fallback_language: string;
   microphone: string | null;
+  system_audio_device: string | null;
+  session_audio_source: SessionAudioSource;
   capture_system_audio: boolean;
   pipeline_mode: PipelineMode;
   remove_fillers: boolean;
