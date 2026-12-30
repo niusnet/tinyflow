@@ -1,0 +1,227 @@
+name: Release TinyFlow (Windows, macOS, Linux & Android)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+        default: "v0.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  prepare-release:
+    name: Create GitHub Release
+    runs-on: ubuntu-latest
+    outputs:
+      tag_name: ${{ steps.meta.outputs.tag_name }}
+    steps:
+      - name: Resolve release tag
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag_name=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Ensure GitHub Release exists
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag_name }}
+        run: |
+          if ! gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --repo "${{ github.repository }}" \
+              --title "TinyFlow ${TAG}" \
+              --notes "$(cat <<'EOF'
+          ## TinyFlow — Dictado local con TinyASR (75 idiomas)
+
+          Descarga el instalador para tu sistema operativo en los archivos adjuntos (**Assets**) de abajo:
+
+          - **Windows 11 (x64)**: `*_x64-setup.exe` (instalador NSIS recomendado) o `*_x64_en-US.msi`
+          - **Android (ARM64)**: `TinyFlow-*-android-arm64.apk`
+          - **macOS (Apple Silicon M1/M2/M3/M4/M5)**: `*_aarch64.dmg`
+          - **macOS (Intel)**: `*_x64.dmg`
+          - **Linux (x64)**: `*_amd64.deb` o `*_amd64.AppImage`
+
+          > **Nota inicial:** Al abrir TinyFlow por primera vez, ve a **Idiomas** y descarga el paquete de Español (`~32 MB`) o cualquier otro de los 75 idiomas de TinyASR. Todo corre 100% local en tu dispositivo.
+          EOF
+          )"
+          fi
+
+  build-desktop:
+    name: Build Desktop (${{ matrix.name }})
+    needs: prepare-release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows 11 x64
+            os: windows-latest
+            target: ""
+            args: ""
+          - name: macOS Apple Silicon
+            os: macos-latest
+            target: aarch64-apple-darwin
+            args: "--target aarch64-apple-darwin"
+          - name: macOS Intel
+            os: macos-latest
+            target: x86_64-apple-darwin
+            args: "--target x86_64-apple-darwin"
+          - name: Linux x64
+            os: ubuntu-22.04
+            target: ""
+            args: ""
+
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Install Linux dependencies
+        if: matrix.os == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libasound2-dev \
+            libxtst-dev \
+            libxdo-dev \
+            libssl-dev
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build Tauri installers
+        env:
+          NO_STRIP: "true"
+        run: npm run tauri -- build ${{ matrix.args }}
+
+      - name: Collect and upload desktop installers to Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare-release.outputs.tag_name }}
+        run: |
+          mkdir -p release-assets
+          find src-tauri/target -type f \( \
+            -name "*.exe" -o \
+            -name "*.msi" -o \
+            -name "*.dmg" -o \
+            -name "*.deb" -o \
+            -name "*.AppImage" \
+          \) -path "*/bundle/*" -exec cp {} release-assets/ \;
+          ls -lh release-assets/
+          if [ -n "$(ls -A release-assets)" ]; then
+            gh release upload "$TAG" release-assets/* --repo "${{ github.repository }}" --clobber
+          else
+            echo "No bundle artifacts found!" >&2
+            exit 1
+          fi
+
+  build-android:
+    name: Build Android (ARM64 APK)
+    needs: prepare-release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Android SDK & NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android NDK and Build Tools
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          echo "NDK_HOME=${ANDROID_HOME}/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - name: Setup Rust stable with Android ARM64 target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Initialize Tauri Android project
+        run: npm run tauri -- android init --ci
+
+      - name: Add Android microphone & vibrate permissions to Manifest
+        run: python3 scripts/patch-android-manifest.py src-tauri/gen/android/app/src/main/AndroidManifest.xml
+
+      - name: Build Android Release APK (ARM64)
+        run: npm run tauri -- android build --apk --target aarch64
+
+      - name: Sign APK for direct installation and upload to Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare-release.outputs.tag_name }}
+        run: |
+          APK_RAW=$(find src-tauri/gen/android/app/build/outputs/apk -name "*.apk" | head -n 1)
+          if [ -z "$APK_RAW" ]; then
+            echo "APK not found!" >&2
+            exit 1
+          fi
+          echo "Found APK: $APK_RAW"
+
+          # Generate ephemeral signing key so the release APK installs directly on Android devices
+          keytool -genkeypair -v \
+            -keystore tinyflow-release.keystore \
+            -alias tinyflow \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass tinyflow123 -keypass tinyflow123 \
+            -dname "CN=TinyFlow, OU=OpenSource, O=TinyFlow, L=DR, C=DO"
+
+          BUILD_TOOLS="${ANDROID_HOME}/build-tools/35.0.0"
+          OUT_APK="TinyFlow-${TAG}-android-arm64.apk"
+
+          "${BUILD_TOOLS}/zipalign" -f -p 4 "$APK_RAW" "aligned.apk"
+          "${BUILD_TOOLS}/apksigner" sign \
+            --ks tinyflow-release.keystore \
+            --ks-key-alias tinyflow \
+            --ks-pass pass:tinyflow123 \
+            --key-pass pass:tinyflow123 \
+            --out "$OUT_APK" \
+            "aligned.apk"
+
+          ls -lh "$OUT_APK"
+          gh release upload "$TAG" "$OUT_APK" --repo "${{ github.repository }}" --clobber

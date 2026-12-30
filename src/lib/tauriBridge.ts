@@ -1,0 +1,504 @@
+import type {
+  AudioDeviceInfo,
+  AudioLevelEvent,
+  DictationStatusEvent,
+  DownloadProgressEvent,
+  HistoryItem,
+  LlmConfig,
+  ModelCatalogOverview,
+  PartialTranscriptEvent,
+  PipelineOutput,
+  PlatformInfo,
+  Settings,
+  UsageStats,
+  VocabularyData,
+} from "./types";
+
+declare global {
+  interface Window {
+    __TAURI_INTERNALS__?: unknown;
+  }
+}
+
+export const isTauriRuntime = (): boolean =>
+  typeof window !== "undefined" && Boolean(window.__TAURI_INTERNALS__);
+
+type ListenerFn<T> = (payload: T) => void;
+const mockListeners = new Map<string, Set<ListenerFn<unknown>>>();
+
+function emitMock<T>(event: string, payload: T) {
+  const set = mockListeners.get(event);
+  if (!set) return;
+  for (const fn of set) fn(payload);
+}
+
+// ────────────────────────── Browser Preview Fallback State ──────────────────────────
+let mockSettings: Settings = {
+  shortcut: "Alt+Space",
+  hotkey_mode: "smart",
+  language: "es",
+  fallback_language: "es",
+  microphone: null,
+  pipeline_mode: "hybrid",
+  remove_fillers: true,
+  fix_repetitions: true,
+  apply_self_corrections: true,
+  apply_snippets_in_direct: true,
+  use_tinypar: true,
+  beam_size: 4,
+  threads: 4,
+  paste_mode: "clipboard_paste",
+  restore_clipboard: true,
+  restore_clipboard_delay_ms: 300,
+  show_pill: true,
+  sound_cues: true,
+  theme: "dark",
+  llm: {
+    provider: "none",
+    endpoint: "http://localhost:11434",
+    model: "qwen2.5:3b",
+    api_key: "",
+    system_prompt:
+      "Eres un editor de dictado por voz. Limpia muletillas, repeticiones y errores menores manteniendo intacto el significado y el idioma original.",
+    timeout_ms: 6000,
+  },
+};
+
+let mockVocab: VocabularyData = {
+  dictionary: [
+    { id: "d1", term: "TinyASR", aliases: ["tiny asr", "tini asr"], enabled: true },
+    { id: "d2", term: "TinyFlow", aliases: ["tiny flow", "tini flow"], enabled: true },
+    { id: "d3", term: "Tauri", aliases: ["tauri", "taury"], enabled: true },
+  ],
+  snippets: [
+    { id: "s1", trigger: "mi correo", replacement: "hola@tinyflow.app", enabled: true },
+    {
+      id: "s2",
+      trigger: "saludo cordial",
+      replacement: "Un saludo cordial,\nQuedo atento a tus comentarios.",
+      enabled: true,
+    },
+  ],
+};
+
+let mockHistory: HistoryItem[] = [
+  {
+    id: "h1",
+    timestamp: new Date(Date.now() - 1000 * 60 * 14).toISOString(),
+    raw_text: "eh hola equipo, hoy lanzamos la primera versión de tiny flow usando tiny asr local.",
+    final_text: "Hola equipo, hoy lanzamos la primera versión de TinyFlow usando TinyASR local.",
+    language: "es",
+    model_file: "en-es-it-pt.tzf",
+    duration_ms: 5200,
+    word_count: 13,
+    wpm: 150,
+    pipeline_mode: "hybrid",
+    llm_used: false,
+  },
+  {
+    id: "h2",
+    timestamp: new Date(Date.now() - 1000 * 60 * 75).toISOString(),
+    raw_text: "Please review the pull request before Friday and send notes to mi correo.",
+    final_text: "Please review the pull request before Friday and send notes to hola@tinyflow.app.",
+    language: "en",
+    model_file: "en-ru-uk.tzf",
+    duration_ms: 4800,
+    word_count: 13,
+    wpm: 162,
+    pipeline_mode: "hybrid",
+    llm_used: false,
+  },
+];
+
+let mockInstalled = new Set(["silero_vad", "tinylid", "tinypar", "en-es-it-pt", "en-ru-uk"]);
+
+function buildMockCatalog(): ModelCatalogOverview {
+  const core = [
+    {
+      id: "silero_vad",
+      file: "silero_vad.onnx",
+      name: "Silero VAD",
+      description: "Detección de actividad vocal integrada para cortes precisos y bajo consumo",
+      size_mb: 1.8,
+      required: true,
+    },
+    {
+      id: "tinylid",
+      file: "tinylid.bin",
+      name: "TinyLID (78 idiomas)",
+      description: "Detección automática del idioma hablado antes de transcribir",
+      size_mb: 4.1,
+      required: false,
+    },
+    {
+      id: "tinypar",
+      file: "tinypar.tpar",
+      name: "TinyPar (Párrafos)",
+      description: "División automática en párrafos y saltos de línea para dictados largos",
+      size_mb: 0.7,
+      required: false,
+    },
+  ].map((c) => ({
+    ...c,
+    installed: mockInstalled.has(c.id),
+    disk_bytes: mockInstalled.has(c.id) ? Math.round(c.size_mb * 1024 * 1024) : 0,
+  }));
+
+  const rawPacks = [
+    {
+      id: "en-es-it-pt",
+      file: "en-es-it-pt.tzf",
+      name: "Español, Italiano, Portugués",
+      size_mb: 32.2,
+      popular: true,
+      langs: [
+        { code: "es", label: "Español" },
+        { code: "it", label: "Italiano" },
+        { code: "pt", label: "Português" },
+      ],
+    },
+    {
+      id: "en-ru-uk",
+      file: "en-ru-uk.tzf",
+      name: "Inglés, Ruso, Ucraniano",
+      size_mb: 33.4,
+      popular: true,
+      langs: [
+        { code: "en", label: "English" },
+        { code: "ru", label: "Русский" },
+        { code: "uk", label: "Українська" },
+      ],
+    },
+    {
+      id: "fr-de",
+      file: "fr-de.tzf",
+      name: "Francés, Alemán",
+      size_mb: 32.3,
+      popular: true,
+      langs: [
+        { code: "fr", label: "Français" },
+        { code: "de", label: "Deutsch" },
+      ],
+    },
+    {
+      id: "zh",
+      file: "zh.tzf",
+      name: "Chino (Simplificado y Tradicional)",
+      size_mb: 37.2,
+      popular: true,
+      langs: [
+        { code: "zh-Hans", label: "中文 (简体)" },
+        { code: "zh-Hant", label: "中文 (繁體)" },
+      ],
+    },
+    {
+      id: "ja",
+      file: "ja.tzf",
+      name: "Japonés (Estándar, Hiragana, Katakana)",
+      size_mb: 37.0,
+      popular: true,
+      langs: [{ code: "ja", label: "日本語" }],
+    },
+    {
+      id: "ko",
+      file: "ko.tzf",
+      name: "Coreano",
+      size_mb: 36.0,
+      popular: true,
+      langs: [{ code: "ko", label: "한국어" }],
+    },
+  ];
+
+  const packs = rawPacks.map((p) => ({
+    ...p,
+    installed: mockInstalled.has(p.id),
+    disk_bytes: mockInstalled.has(p.id) ? Math.round(p.size_mb * 1024 * 1024) : 0,
+  }));
+
+  const total_installed_bytes =
+    core.reduce((s, c) => s + c.disk_bytes, 0) + packs.reduce((s, p) => s + p.disk_bytes, 0);
+
+  return { core, packs, total_installed_bytes, models_dir: "~/.local/share/tinyflow/models" };
+}
+
+function localPreviewCleanup(text: string): PipelineOutput {
+  let out = text.trim();
+  const steps: string[] = [];
+  if (mockSettings.pipeline_mode === "hybrid" || mockSettings.apply_snippets_in_direct) {
+    for (const s of mockVocab.snippets) {
+      if (!s.enabled || !s.trigger.trim()) continue;
+      const re = new RegExp(`\\b${s.trigger.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "gi");
+      const next = out.replace(re, s.replacement);
+      if (next !== out) {
+        out = next;
+        steps.push("snippets");
+      }
+    }
+    for (const d of mockVocab.dictionary) {
+      if (!d.enabled || !d.term.trim()) continue;
+      for (const alias of [...d.aliases, d.term]) {
+        if (!alias.trim()) continue;
+        const re = new RegExp(`\\b${alias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "gi");
+        const next = out.replace(re, d.term);
+        if (next !== out) {
+          out = next;
+          steps.push("dictionary");
+        }
+      }
+    }
+  }
+  if (mockSettings.pipeline_mode === "hybrid") {
+    if (mockSettings.remove_fillers) {
+      const next = out.replace(/\b(eh+|em+|emm+|um+|uh+|mmm+)\b[,\s]*/gi, "");
+      if (next !== out) {
+        out = next;
+        steps.push("fillers");
+      }
+    }
+    if (mockSettings.fix_repetitions) {
+      const next = out.replace(/\b(\p{L}+)\s+\1\b/giu, "$1");
+      if (next !== out) {
+        out = next;
+        steps.push("repetitions");
+      }
+    }
+    out = out.replace(/\s+/g, " ").replace(/\s+([,.;!?])/g, "$1").trim();
+    if (out.length > 0) out = out[0].toUpperCase() + out.slice(1);
+  }
+  return { raw_text: text, final_text: out, llm_used: false, applied_steps: [...new Set(steps)] };
+}
+
+let mockWaveTimer: number | null = null;
+
+async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<T>(cmd, args);
+}
+
+export async function listenEvent<T>(
+  event: string,
+  handler: ListenerFn<T>
+): Promise<() => void> {
+  if (isTauriRuntime()) {
+    const { listen } = await import("@tauri-apps/api/event");
+    const unlisten = await listen<T>(event, (ev) => handler(ev.payload));
+    return unlisten;
+  }
+  if (!mockListeners.has(event)) mockListeners.set(event, new Set());
+  const set = mockListeners.get(event)!;
+  set.add(handler as ListenerFn<unknown>);
+  return () => {
+    set.delete(handler as ListenerFn<unknown>);
+  };
+}
+
+export const api = {
+  async getPlatformInfo(): Promise<PlatformInfo> {
+    if (isTauriRuntime()) return tauriInvoke("get_platform_info");
+    return { os: "web-preview", arch: "wasm", is_mobile: window.innerWidth < 768, tinyasr_version: 10 };
+  },
+  async getSettings(): Promise<Settings> {
+    if (isTauriRuntime()) return tauriInvoke("get_settings");
+    return { ...mockSettings };
+  },
+  async saveSettings(settings: Settings): Promise<Settings> {
+    if (isTauriRuntime()) return tauriInvoke("save_settings", { settings });
+    mockSettings = { ...settings };
+    emitMock("settings-updated", mockSettings);
+    return mockSettings;
+  },
+  async getVocabulary(): Promise<VocabularyData> {
+    if (isTauriRuntime()) return tauriInvoke("get_vocabulary");
+    return structuredClone(mockVocab);
+  },
+  async saveVocabulary(vocabulary: VocabularyData): Promise<VocabularyData> {
+    if (isTauriRuntime()) return tauriInvoke("save_vocabulary", { vocabulary });
+    mockVocab = structuredClone(vocabulary);
+    return mockVocab;
+  },
+  async getHistory(): Promise<HistoryItem[]> {
+    if (isTauriRuntime()) return tauriInvoke("get_history");
+    return [...mockHistory];
+  },
+  async deleteHistoryItem(id: string): Promise<void> {
+    if (isTauriRuntime()) return tauriInvoke("delete_history_item", { id });
+    mockHistory = mockHistory.filter((h) => h.id !== id);
+  },
+  async clearHistory(): Promise<void> {
+    if (isTauriRuntime()) return tauriInvoke("clear_history");
+    mockHistory = [];
+  },
+  async getStats(): Promise<UsageStats> {
+    if (isTauriRuntime()) return tauriInvoke("get_stats");
+    const total_words = mockHistory.reduce((s, h) => s + h.word_count, 0);
+    const total_duration_ms = mockHistory.reduce((s, h) => s + h.duration_ms, 0);
+    const mins = total_duration_ms / 60000;
+    return {
+      total_dictations: mockHistory.length,
+      total_words,
+      total_duration_ms,
+      average_wpm: mins > 0 ? Math.round(total_words / mins) : 152,
+      estimated_minutes_saved: Number(Math.max(0, total_words / 40 - mins).toFixed(1)),
+      words_today: total_words,
+      streak_days: mockHistory.length > 0 ? 1 : 0,
+    };
+  },
+  async listModels(): Promise<ModelCatalogOverview> {
+    if (isTauriRuntime()) return tauriInvoke("list_models");
+    return buildMockCatalog();
+  },
+  async downloadModel(id: string): Promise<void> {
+    if (isTauriRuntime()) return tauriInvoke("download_model", { id });
+    let pct = 0;
+    await new Promise<void>((resolve) => {
+      const iv = window.setInterval(() => {
+        pct += 25;
+        emitMock<DownloadProgressEvent>("model-download-progress", {
+          id,
+          file: `${id}.tzf`,
+          downloaded_bytes: pct * 300_000,
+          total_bytes: 30_000_000,
+          stage: pct >= 100 ? "done" : pct >= 75 ? "extracting" : "downloading",
+          error: null,
+        });
+        if (pct >= 100) {
+          window.clearInterval(iv);
+          mockInstalled.add(id);
+          resolve();
+        }
+      }, 220);
+    });
+  },
+  async deleteModel(id: string): Promise<void> {
+    if (isTauriRuntime()) return tauriInvoke("delete_model", { id });
+    mockInstalled.delete(id);
+  },
+  async listAudioDevices(): Promise<AudioDeviceInfo[]> {
+    if (isTauriRuntime()) return tauriInvoke("list_audio_devices");
+    return [{ name: "Micrófono predeterminado del sistema", is_default: true }];
+  },
+  async startDictation(autoPaste: boolean): Promise<void> {
+    if (isTauriRuntime()) return tauriInvoke("start_dictation", { autoPaste });
+    emitMock<DictationStatusEvent>("dictation-status", {
+      state: "listening",
+      mode: "manual",
+      language: mockSettings.language,
+      message: null,
+      final_text: null,
+    });
+    let tick = 0;
+    if (mockWaveTimer) window.clearInterval(mockWaveTimer);
+    mockWaveTimer = window.setInterval(() => {
+      tick++;
+      const bars = Array.from({ length: 12 }, (_, i) => {
+        const wave = Math.sin(tick * 0.4 + i * 0.7) * 0.35 + 0.45;
+        return Math.max(0.1, Math.min(1, wave * (0.7 + Math.random() * 0.4)));
+      });
+      emitMock<AudioLevelEvent>("audio-level", { rms: 0.42, bars });
+      if (tick === 12) {
+        emitMock<PartialTranscriptEvent>("dictation-partial", {
+          committed: "",
+          open: "Probando el dictado local con TinyASR",
+          tail: "en tiempo real...",
+          full_preview: "Probando el dictado local con TinyASR en tiempo real...",
+          language: mockSettings.language,
+        });
+      }
+    }, 80);
+  },
+  async startPcmDictation(autoPaste: boolean): Promise<void> {
+    if (isTauriRuntime()) return tauriInvoke("start_pcm_dictation", { autoPaste });
+    return api.startDictation(autoPaste);
+  },
+  async pushPcmChunk(samples: number[], sampleRate: number): Promise<void> {
+    if (isTauriRuntime()) return tauriInvoke("push_pcm_chunk", { samples, sampleRate });
+  },
+  async stopDictation(): Promise<void> {
+    if (isTauriRuntime()) return tauriInvoke("stop_dictation");
+    if (mockWaveTimer) {
+      window.clearInterval(mockWaveTimer);
+      mockWaveTimer = null;
+    }
+    const raw = "eh probando el dictado local con tiny asr y mi correo.";
+    const cleaned = localPreviewCleanup(raw);
+    const item: HistoryItem = {
+      id: `h-${Date.now()}`,
+      timestamp: new Date().toISOString(),
+      raw_text: cleaned.raw_text,
+      final_text: cleaned.final_text,
+      language: mockSettings.language === "auto" ? "es" : mockSettings.language,
+      model_file: "en-es-it-pt.tzf",
+      duration_ms: 3400,
+      word_count: cleaned.final_text.split(/\s+/).length,
+      wpm: 158,
+      pipeline_mode: mockSettings.pipeline_mode,
+      llm_used: false,
+    };
+    mockHistory = [item, ...mockHistory];
+    emitMock("dictation-completed", item);
+    emitMock<DictationStatusEvent>("dictation-status", {
+      state: "done",
+      mode: "manual",
+      language: item.language,
+      message: null,
+      final_text: item.final_text,
+    });
+    window.setTimeout(() => {
+      emitMock<DictationStatusEvent>("dictation-status", {
+        state: "idle",
+        mode: "manual",
+        language: item.language,
+        message: null,
+        final_text: null,
+      });
+    }, 1500);
+  },
+  async cancelDictation(): Promise<void> {
+    if (isTauriRuntime()) return tauriInvoke("cancel_dictation");
+    if (mockWaveTimer) {
+      window.clearInterval(mockWaveTimer);
+      mockWaveTimer = null;
+    }
+    emitMock<DictationStatusEvent>("dictation-status", {
+      state: "idle",
+      mode: "manual",
+      language: mockSettings.language,
+      message: "Cancelado",
+      final_text: null,
+    });
+  },
+  async getDictationStatus(): Promise<DictationStatusEvent> {
+    if (isTauriRuntime()) return tauriInvoke("get_dictation_status");
+    return { state: "idle", mode: "manual", language: mockSettings.language, message: null, final_text: null };
+  },
+  async previewPipeline(sampleText: string, language: string): Promise<PipelineOutput> {
+    if (isTauriRuntime()) return tauriInvoke("preview_pipeline", { sampleText, language });
+    return localPreviewCleanup(sampleText);
+  },
+  async testLlm(config: LlmConfig): Promise<string> {
+    if (isTauriRuntime()) return tauriInvoke("test_llm", { config });
+    return "Conexión simulada en modo vista previa web.";
+  },
+  async copyText(text: string): Promise<void> {
+    if (navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(text);
+      } catch {
+        // Fallback to native desktop clipboard
+      }
+    }
+    if (isTauriRuntime()) {
+      await tauriInvoke("copy_text", { text });
+    }
+  },
+  async pasteTextNow(text: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await tauriInvoke("paste_text_now", { text });
+    } else {
+      await api.copyText(text);
+    }
+  },
+  async showPillPreview(): Promise<void> {
+    if (isTauriRuntime()) return tauriInvoke("show_pill_preview");
+  },
+};

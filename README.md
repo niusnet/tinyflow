@@ -1,0 +1,107 @@
+# TinyFlow — Dictado por voz local con TinyASR
+
+**TinyFlow** es una aplicación de dictado por voz de código abierto, 100% local y privada, inspirada en **Wispr Flow** y **Hex**, impulsada por [**TinyASR**](https://github.com/dkaraush/tinyasr) (los modelos Zipformer INT4 de ~30–38 MB de Telegram para 75 idiomas).
+
+Funciona en **Windows 11**, **macOS**, **Linux** y **Android** con el mismo núcleo en Rust + Tauri v2.
+
+---
+
+## Características principales
+
+- **Motor TinyASR nativo en Rust (`crates/tinyasr`)**:
+  - Streaming en tiempo real + segunda pasada de contexto completo (`beam = 4`) al finalizar.
+  - Puntuación, mayúsculas, Silero VAD integrado, párrafos automáticos (**TinyPar**) y detección automática de idioma (**TinyLID**).
+  - **Context Biasing nativo**: tus palabras del diccionario personal se envían directamente al decodificador de TinyASR.
+- **Atajo global estilo Hex (Windows 11 / macOS / Linux)**:
+  - Por defecto en Windows 11: `Ctrl+Shift+Space` (sin conflictos con menús del sistema; personalizable).
+  - **Modo Inteligente**: mantén pulsado para hablar y suelta para pegar; doble toque rápido para bloquear manos libres.
+  - **Auto-pegado con restauración del portapapeles** o escritura directa de teclas.
+- **Pastilla flotante animada (HUD)**:
+  - Cápsula flotante transparente sobre cualquier app con onda de audio reactiva en vivo y transcripción parcial.
+- **75 idiomas bajo demanda**:
+  - Descarga solo los paquetes que necesites (~30–38 MB cada uno) directamente desde HuggingFace (`TelegramMessenger/TinyASR`) con respaldo automático desde GitHub.
+- **Pipeline de limpieza configurable (Directo o Híbrido)**:
+  - **Directo**: salida puntual de TinyASR sin alterar.
+  - **Híbrido**: expansión de **Snippets por voz** (`"mi correo"` → tu correo), diccionario personal, eliminación local de muletillas/repeticiones/autocorrecciones (<1 ms offline) + soporte opcional de **Ollama local** o cualquier **API compatible con OpenAI**.
+- **Historial con búsqueda y estadísticas**:
+  - Velocidad media (WPM), tiempo ahorrado, racha diaria y comparativa original vs. texto limpio.
+- **Soporte Android**:
+  - UI móvil adaptativa con pastilla flotante inferior y streaming PCM en vivo hacia Rust TinyASR (ARM NEON/i8mm), más plantilla de teclado de voz del sistema (`android-ime/`).
+
+---
+
+## Cómo ejecutar en Windows 11
+
+### Requisitos previos
+1. [Node.js 20+](https://nodejs.org/)
+2. [Rust (rustup)](https://rustup.rs/) con la toolchain `msvc` (Visual Studio C++ Build Tools)
+3. WebView2 (ya viene preinstalado en Windows 11)
+
+### Desarrollo y compilación en Windows 11
+```powershell
+cd tinyflow
+npm install
+npm run tauri dev
+```
+
+Para generar el instalador nativo de Windows 11 (`.exe` NSIS y `.msi`):
+```powershell
+npm run tauri build
+```
+Los instaladores quedarán en `src-tauri/target/release/bundle/`.
+
+---
+
+## Cómo compilar para Android
+
+### Requisitos previos
+1. Android Studio + Android SDK (API 26+) + NDK (`ANDROID_HOME` y `NDK_HOME` configurados)
+2. Targets de Rust para Android:
+   ```bash
+   rustup target add aarch64-linux-android armv7-linux-androideabi
+   ```
+
+### Inicializar y ejecutar en Android
+```bash
+npm run tauri android init
+```
+Añade los permisos de `android-ime/AndroidManifest.snippet.xml` (`RECORD_AUDIO`, `INTERNET`, `VIBRATE`) en `src-tauri/gen/android/app/src/main/AndroidManifest.xml`, y ejecuta:
+```bash
+npm run tauri android dev
+# O para compilar APK / AAB de producción:
+npm run tauri android build --apk
+```
+
+Para habilitar el **Teclado de Voz TinyFlow** en cualquier app de Android (WhatsApp, Telegram, Gmail), consulta la plantilla lista en `android-ime/TinyFlowImeService.kt`.
+
+---
+
+## Arquitectura del proyecto
+
+```text
+tinyflow/
+├── crates/tinyasr/              # Crate nativo TinyASR (Apache-2.0, cero dependencias)
+├── src-tauri/
+│   ├── Cargo.toml               # Dependencias segmentadas Desktop vs Android
+│   ├── tauri.conf.json          # Ventana principal + pastilla flotante HUD
+│   ├── tauri.android.conf.json  # Overrides móviles Android
+│   └── src/
+│       ├── catalog.rs           # Catálogo completo de 38 packs (75 idiomas) + VAD/LID/Par
+│       ├── model_manager.rs     # Descarga async con progreso + descompresión .gz
+│       ├── audio.rs             # Captura cpal (Desktop) + análisis de onda + soporte Android
+│       ├── engine.rs            # Streaming TinyASR + TinyLID + Context Biasing
+│       ├── pipeline.rs          # Limpieza Directa / Híbrida + Snippets + Ollama/OpenAI
+│       ├── injector.rs          # Auto-pegado Windows/macOS/Linux con restauración de portapapeles
+│       ├── hotkey.rs            # Máquina de estados de atajos estilo Hex (Smart/PTT/Toggle)
+│       ├── storage.rs           # Persistencia local atómica + estadísticas WPM
+│       └── lib.rs               # Comandos Tauri v2, Bandeja del sistema y mobile_entry_point
+├── src/                         # Interfaz React + TypeScript + Vanilla CSS (Desktop + Móvil)
+└── android-ime/                 # Plantilla de teclado de voz nativo para Android
+```
+
+---
+
+## Licencia y atribución
+
+- Código de TinyFlow bajo licencia **Apache-2.0**.
+- Motor y modelos [TinyASR](https://github.com/dkaraush/tinyasr) de Telegram bajo licencia **Apache-2.0** (Silero VAD bajo MIT).

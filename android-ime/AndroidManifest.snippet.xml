@@ -1,0 +1,18 @@
+<!-- Permisos requeridos en AndroidManifest.xml (para app Tauri Android + IME) -->
+<uses-permission android:name="android.permission.RECORD_AUDIO" />
+<uses-permission android:name="android.permission.INTERNET" />
+<uses-permission android:name="android.permission.VIBRATE" />
+
+<!-- Añadir dentro de <application> para habilitar el Teclado de Voz TinyFlow en Android -->
+<service
+    android:name=".TinyFlowImeService"
+    android:label="TinyFlow Voz (TinyASR)"
+    android:permission="android.permission.BIND_INPUT_METHOD"
+    android:exported="true">
+    <intent-filter>
+        <action android:name="android.view.InputMethod" />
+    </intent-filter>
+    <meta-data
+        android:name="android.view.im"
+        android:resource="@xml/method" />
+</service>

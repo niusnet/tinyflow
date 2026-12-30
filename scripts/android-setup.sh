@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+echo "=== TinyFlow — Preparando proyecto Android (Tauri v2 + TinyASR ARM) ==="
+
+rustup target add aarch64-linux-android armv7-linux-androideabi
+
+if [ ! -d "src-tauri/gen/android" ]; then
+  npm run tauri -- android init
+fi
+
+echo ""
+echo "Proyecto Android inicializado en src-tauri/gen/android."
+echo "Siguientes pasos:"
+echo "  1. Añade los permisos de android-ime/AndroidManifest.snippet.xml al AndroidManifest.xml."
+echo "  2. (Opcional) Copia android-ime/TinyFlowImeService.kt y method.xml para activar el Teclado de Voz de sistema."
+echo "  3. Ejecuta: npm run tauri -- android dev  (o: npm run tauri -- android build --apk)"
