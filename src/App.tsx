@@ -16,10 +16,13 @@ import {
 } from "lucide-react";
 import { api, isTauriRuntime, listenEvent } from "./lib/tauriBridge";
 import type {
+  AsrEngineKind,
   AudioDeviceInfo,
   AudioLevelEvent,
+  CustomHfModel,
   DictationStatusEvent,
   DownloadProgressEvent,
+  HfModelStatus,
   HistoryItem,
   ModelCatalogOverview,
   PartialTranscriptEvent,
@@ -99,6 +102,7 @@ function MainStudio() {
     streak_days: 0,
   });
   const [catalog, setCatalog] = useState<ModelCatalogOverview | null>(null);
+  const [hfModels, setHfModels] = useState<HfModelStatus[]>([]);
   const [devices, setDevices] = useState<AudioDeviceInfo[]>([]);
   const [outputDevices, setOutputDevices] = useState<AudioDeviceInfo[]>([]);
   const [downloads, setDownloads] = useState<Record<string, DownloadProgressEvent>>({});
@@ -129,21 +133,23 @@ function MainStudio() {
   }, []);
 
   const refreshCatalog = useCallback(async () => {
-    const cat = await api.listModels();
+    const [cat, hf] = await Promise.all([api.listModels(), api.listHfModels()]);
     setCatalog(cat);
+    setHfModels(hf);
   }, []);
 
   useEffect(() => {
     let unlisteners: Array<() => void> = [];
 
     void (async () => {
-      const [plat, cfg, vocab, hist, st, cat, devs, outDevs, curStatus] = await Promise.all([
+      const [plat, cfg, vocab, hist, st, cat, hf, devs, outDevs, curStatus] = await Promise.all([
         api.getPlatformInfo(),
         api.getSettings(),
         api.getVocabulary(),
         api.getHistory(),
         api.getStats(),
         api.listModels(),
+        api.listHfModels(),
         api.listAudioDevices(),
         api.listOutputAudioDevices(),
         api.getDictationStatus(),
@@ -154,6 +160,7 @@ function MainStudio() {
       setHistory(hist);
       setStats(st);
       setCatalog(cat);
+      setHfModels(hf);
       setDevices(devs);
       setOutputDevices(outDevs);
       setStatus(curStatus);
@@ -241,6 +248,48 @@ function MainStudio() {
 
   const handleDeleteModel = async (id: string) => {
     await api.deleteModel(id);
+    await refreshCatalog();
+  };
+
+  const handleDownloadHfModel = async (model: CustomHfModel) => {
+    setDownloads((prev) => ({
+      ...prev,
+      [model.id]: {
+        id: model.id,
+        file: model.name,
+        downloaded_bytes: 0,
+        total_bytes: Math.round(model.size_mb * 1024 * 1024),
+        stage: "downloading",
+        error: null,
+      },
+    }));
+    try {
+      await api.importAndDownloadHfModel(model);
+      await refreshCatalog();
+    } catch (e) {
+      setDownloads((prev) => ({
+        ...prev,
+        [model.id]: {
+          id: model.id,
+          file: model.name,
+          downloaded_bytes: 0,
+          total_bytes: null,
+          stage: "error",
+          error: String(e),
+        },
+      }));
+    }
+  };
+
+  const handleDeleteHfModel = async (id: string) => {
+    await api.deleteHfModel(id);
+    const [cfg] = await Promise.all([api.getSettings(), refreshCatalog()]);
+    setSettings(cfg);
+  };
+
+  const handleSelectAsrModel = async (engine: AsrEngineKind, modelId: string | null) => {
+    const saved = await api.selectAsrModel(engine, modelId);
+    setSettings(saved);
     await refreshCatalog();
   };
 
@@ -664,10 +713,14 @@ function MainStudio() {
           {tab === "models" && settings && (
             <ModelsView
               catalog={catalog}
+              hfModels={hfModels}
               settings={settings}
               downloads={downloads}
               onDownload={handleDownloadModel}
               onDelete={handleDeleteModel}
+              onDownloadHfModel={handleDownloadHfModel}
+              onDeleteHfModel={handleDeleteHfModel}
+              onSelectAsrModel={handleSelectAsrModel}
               onSelectLanguage={(code) => void updateSettings({ language: code })}
             />
           )}

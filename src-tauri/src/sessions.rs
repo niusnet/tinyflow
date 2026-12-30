@@ -1,10 +1,13 @@
 use crate::catalog::find_pack_for_language;
 use crate::diarizer::{TurnCandidate, diarize_turns, group_words_into_turns};
 use crate::engine::TinyAsrRuntime;
+use crate::hf_hub;
 use crate::model_manager::installed_packs;
+use crate::multi_engine::MultiEngineRuntime;
 use crate::pipeline;
 use crate::storage::{
-    DiarizationMode, SessionRecord, Settings, SpeakerProfile, SpeakerSegment, VocabularyData,
+    AsrEngineKind, CustomHfModel, DiarizationMode, SessionRecord, Settings, SpeakerProfile,
+    SpeakerSegment, VocabularyData,
 };
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -156,13 +159,48 @@ fn resolve_models_for_pcm(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn transcribe_pcm_with_active_engine(
+    runtime: &Arc<Mutex<TinyAsrRuntime>>,
+    multi_runtime: &Arc<Mutex<MultiEngineRuntime>>,
+    models_dir: &Path,
+    custom_models: &[CustomHfModel],
+    pcm_16k: &[f32],
+    settings: &Settings,
+    vocab: &VocabularyData,
+    language_override: Option<&str>,
+) -> Result<RawTrackTranscription, String> {
+    if settings.asr_engine != AsrEngineKind::TinyAsr
+        && let Some(model_id) = settings.active_model_id.as_deref()
+        && let Some(model) = hf_hub::find_hf_model(model_id, custom_models)
+        && model.engine == settings.asr_engine
+    {
+        let lang_hint = language_override
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&settings.language);
+        let mut guard = multi_runtime
+            .lock()
+            .map_err(|_| "Multi-engine runtime lock poisoned".to_string())?;
+        let out = guard.transcribe(models_dir, &model, pcm_16k, lang_hint)?;
+        return Ok(RawTrackTranscription {
+            words: out.words,
+            language: out.language,
+            model_file: out.model_label,
+        });
+    }
+
+    transcribe_pcm_with_tinyasr(runtime, pcm_16k, settings, vocab, language_override)
+}
+
 /// Builds a complete speaker-attributed `SessionRecord` from either:
 /// - a single uploaded audio file (`mic_pcm` = file audio, `system_pcm` = None)
 /// - a live meeting with optional dual-channel loopback (`mic_pcm` = You, `system_pcm` = Call audio)
 #[allow(clippy::too_many_arguments)]
 pub async fn build_session_record(
     runtime: Arc<Mutex<TinyAsrRuntime>>,
+    multi_runtime: Arc<Mutex<MultiEngineRuntime>>,
     models_dir: &Path,
+    custom_models: Vec<CustomHfModel>,
     title: String,
     source: &str,
     file_name: Option<String>,
@@ -198,12 +236,24 @@ pub async fn build_session_record(
 
         if has_signal(&mic_pcm) {
             let rt_mic = runtime.clone();
+            let mrt_mic = multi_runtime.clone();
+            let mdir_mic = models_dir.to_path_buf();
+            let cm_mic = custom_models.clone();
             let s_mic = settings.clone();
             let v_mic = vocab.clone();
             let l_ov = language_override.clone();
             let mic_copy = mic_pcm.clone();
             let mic_res = tokio::task::spawn_blocking(move || {
-                transcribe_pcm_with_tinyasr(&rt_mic, &mic_copy, &s_mic, &v_mic, l_ov.as_deref())
+                transcribe_pcm_with_active_engine(
+                    &rt_mic,
+                    &mrt_mic,
+                    &mdir_mic,
+                    &cm_mic,
+                    &mic_copy,
+                    &s_mic,
+                    &v_mic,
+                    l_ov.as_deref(),
+                )
             })
             .await
             .map_err(|e| format!("Mic transcription task failed: {e}"))??;
@@ -232,12 +282,24 @@ pub async fn build_session_record(
         }
 
         let rt_sys = runtime.clone();
+        let mrt_sys = multi_runtime.clone();
+        let mdir_sys = models_dir.to_path_buf();
+        let cm_sys = custom_models.clone();
         let s_sys = settings.clone();
         let v_sys = vocab.clone();
         let l_ov = language_override.clone();
         let sys_copy = sys_audio.clone();
         let sys_res = tokio::task::spawn_blocking(move || {
-            transcribe_pcm_with_tinyasr(&rt_sys, &sys_copy, &s_sys, &v_sys, l_ov.as_deref())
+            transcribe_pcm_with_active_engine(
+                &rt_sys,
+                &mrt_sys,
+                &mdir_sys,
+                &cm_sys,
+                &sys_copy,
+                &s_sys,
+                &v_sys,
+                l_ov.as_deref(),
+            )
         })
         .await
         .map_err(|e| format!("System audio transcription task failed: {e}"))??;
@@ -278,12 +340,24 @@ pub async fn build_session_record(
     } else {
         // Single-track mode (uploaded audio file, Android mic recording, or desktop mic-only session)
         let rt_f = runtime.clone();
+        let mrt_f = multi_runtime.clone();
+        let mdir_f = models_dir.to_path_buf();
+        let cm_f = custom_models.clone();
         let s_f = settings.clone();
         let v_f = vocab.clone();
         let l_ov = language_override.clone();
         let pcm_copy = mic_pcm.clone();
         let tx_res = tokio::task::spawn_blocking(move || {
-            transcribe_pcm_with_tinyasr(&rt_f, &pcm_copy, &s_f, &v_f, l_ov.as_deref())
+            transcribe_pcm_with_active_engine(
+                &rt_f,
+                &mrt_f,
+                &mdir_f,
+                &cm_f,
+                &pcm_copy,
+                &s_f,
+                &v_f,
+                l_ov.as_deref(),
+            )
         })
         .await
         .map_err(|e| format!("Transcription task failed: {e}"))??;

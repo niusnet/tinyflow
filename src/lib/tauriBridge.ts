@@ -1,10 +1,15 @@
 import type {
+  AsrEngineKind,
   AudioDeviceInfo,
   AudioLevelEvent,
+  CustomHfModel,
   DiarizationMode,
   DictationStatusEvent,
   DownloadProgressEvent,
   ExportedFileResult,
+  HfModelStatus,
+  HfRepoInspection,
+  HfSearchHit,
   HistoryItem,
   LlmConfig,
   MeetingStatusEvent,
@@ -41,6 +46,8 @@ let mockSettings: Settings = {
   shortcut: "Ctrl+Shift+Space",
   meeting_shortcut: "Ctrl+Shift+M",
   hotkey_mode: "smart",
+  asr_engine: "tiny_asr",
+  active_model_id: null,
   language: "es",
   fallback_language: "es",
   microphone: null,
@@ -458,6 +465,184 @@ export const api = {
   async deleteModel(id: string): Promise<void> {
     if (isTauriRuntime()) return tauriInvoke("delete_model", { id });
     mockInstalled.delete(id);
+  },
+  async listHfModels(): Promise<HfModelStatus[]> {
+    if (isTauriRuntime()) return tauriInvoke("list_hf_models");
+    const mockCatalog: CustomHfModel[] = [
+      {
+        id: "whisper-tiny-q4",
+        name: "Whisper Tiny (Q4_0 · 99 idiomas)",
+        description: "Ultraligero y muy rápido incluso en Android y laptops sin GPU.",
+        repo_id: "oxide-lab/whisper-tiny-GGUF",
+        engine: "whisper",
+        format: "gguf",
+        quantization: "Q4_0",
+        languages: ["multi", "es", "en"],
+        size_mb: 23.5,
+        files: [],
+        custom: false,
+      },
+      {
+        id: "whisper-base-q4",
+        name: "Whisper Base (Q4_0 · 99 idiomas)",
+        description: "Gran equilibrio entre velocidad y precisión en español latino e inglés.",
+        repo_id: "oxide-lab/whisper-base-GGUF",
+        engine: "whisper",
+        format: "gguf",
+        quantization: "Q4_0",
+        languages: ["multi", "es", "en"],
+        size_mb: 42.7,
+        files: [],
+        custom: false,
+      },
+      {
+        id: "whisper-small-q4",
+        name: "Whisper Small (Q4_0 · Alta precisión)",
+        description: "Excelente con ruido de fondo, acentos regionales y reuniones técnicas.",
+        repo_id: "oxide-lab/whisper-small-GGUF",
+        engine: "whisper",
+        format: "gguf",
+        quantization: "Q4_0",
+        languages: ["multi", "es", "en"],
+        size_mb: 135.0,
+        files: [],
+        custom: false,
+      },
+      {
+        id: "whisper-large-v3-turbo-q4",
+        name: "Whisper Large-v3-Turbo (Q4_0 · Estudio)",
+        description: "Máxima calidad multilingüe de OpenAI en 4-bit cuantizado.",
+        repo_id: "oxide-lab/whisper-large-v3-turbo-GGUF",
+        engine: "whisper",
+        format: "gguf",
+        quantization: "Q4_0",
+        languages: ["multi", "es", "en"],
+        size_mb: 444.0,
+        files: [],
+        custom: false,
+      },
+      {
+        id: "moonshine-tiny-en",
+        name: "Moonshine Tiny (ONNX · Inglés edge)",
+        description: "Arquitectura RoPE sin relleno de 30s para latencia mínima.",
+        repo_id: "onnx-community/moonshine-tiny-ONNX",
+        engine: "moonshine",
+        format: "onnx",
+        quantization: "FP32",
+        languages: ["en"],
+        size_mb: 104.0,
+        files: [],
+        custom: false,
+      },
+      {
+        id: "moonshine-base-en",
+        name: "Moonshine Base (ONNX · Inglés pro)",
+        description: "61M parámetros con RoPE para mayor precisión en inglés técnico.",
+        repo_id: "onnx-community/moonshine-base-ONNX",
+        engine: "moonshine",
+        format: "onnx",
+        quantization: "FP32",
+        languages: ["en"],
+        size_mb: 235.0,
+        files: [],
+        custom: false,
+      },
+    ];
+    return mockCatalog.map((model) => ({
+      model,
+      installed: mockInstalled.has(model.id),
+      size_on_disk_bytes: mockInstalled.has(model.id) ? Math.round(model.size_mb * 1024 * 1024) : 0,
+      active:
+        mockSettings.asr_engine === model.engine && mockSettings.active_model_id === model.id,
+    }));
+  },
+  async searchHuggingFace(query: string, engine: AsrEngineKind | null): Promise<HfSearchHit[]> {
+    if (isTauriRuntime()) return tauriInvoke("search_huggingface", { query, engine });
+    const q = query.trim().toLowerCase();
+    const samples: HfSearchHit[] = [
+      {
+        repo_id: "oxide-lab/whisper-tiny-GGUF",
+        author: "oxide-lab",
+        downloads: 18500,
+        likes: 42,
+        detected_engine: "whisper",
+        tags: ["whisper", "gguf", "candle", "multilingual"],
+      },
+      {
+        repo_id: "openai/whisper-small",
+        author: "openai",
+        downloads: 2400000,
+        likes: 1120,
+        detected_engine: "whisper",
+        tags: ["whisper", "safetensors", "es", "en"],
+      },
+      {
+        repo_id: "onnx-community/moonshine-tiny-ONNX",
+        author: "onnx-community",
+        downloads: 65300,
+        likes: 39,
+        detected_engine: "moonshine",
+        tags: ["moonshine", "onnx", "en"],
+      },
+      {
+        repo_id: "TelegramMessenger/TinyASR",
+        author: "TelegramMessenger",
+        downloads: 12400,
+        likes: 310,
+        detected_engine: "tiny_asr",
+        tags: ["tinyasr", "zipformer", "int4", "75-langs"],
+      },
+    ];
+    return samples.filter(
+      (s) =>
+        (!engine || s.detected_engine === engine) &&
+        (!q || s.repo_id.toLowerCase().includes(q) || s.tags.some((t) => t.includes(q)))
+    );
+  },
+  async inspectHuggingFaceRepo(repoInput: string): Promise<HfRepoInspection> {
+    if (isTauriRuntime()) return tauriInvoke("inspect_huggingface_repo", { repoInput });
+    const clean = repoInput.replace(/^https?:\/\/(huggingface\.co|hf\.co)\//, "").replace(/\/+$/, "");
+    const isMoonshine = clean.toLowerCase().includes("moonshine");
+    return {
+      repo_id: clean,
+      candidates: [
+        {
+          id: `hf_${clean.replace(/[^a-zA-Z0-9]/g, "_")}`,
+          name: `${clean.split("/")[1] || clean} (${isMoonshine ? "ONNX" : "Q4_0"})`,
+          description: `Modelo importado de Hugging Face (${clean})`,
+          repo_id: clean,
+          engine: isMoonshine ? "moonshine" : "whisper",
+          format: isMoonshine ? "onnx" : "gguf",
+          quantization: isMoonshine ? "FP32" : "Q4_0",
+          languages: isMoonshine ? ["en"] : ["multi", "es", "en"],
+          size_mb: isMoonshine ? 104 : 42.7,
+          files: [],
+          custom: true,
+        },
+      ],
+      note: null,
+    };
+  },
+  async importAndDownloadHfModel(model: CustomHfModel): Promise<CustomHfModel> {
+    if (isTauriRuntime()) return tauriInvoke("import_and_download_hf_model", { model });
+    await api.downloadModel(model.id);
+    return model;
+  },
+  async deleteHfModel(id: string): Promise<void> {
+    if (isTauriRuntime()) return tauriInvoke("delete_hf_model", { id });
+    mockInstalled.delete(id);
+    if (mockSettings.active_model_id === id) {
+      mockSettings = { ...mockSettings, asr_engine: "tiny_asr", active_model_id: null };
+    }
+  },
+  async selectAsrModel(engine: AsrEngineKind, modelId: string | null): Promise<Settings> {
+    if (isTauriRuntime()) return tauriInvoke("select_asr_model", { engine, modelId });
+    mockSettings = {
+      ...mockSettings,
+      asr_engine: engine,
+      active_model_id: engine === "tiny_asr" ? null : modelId,
+    };
+    return { ...mockSettings };
   },
   async listAudioDevices(): Promise<AudioDeviceInfo[]> {
     if (isTauriRuntime()) return tauriInvoke("list_audio_devices");

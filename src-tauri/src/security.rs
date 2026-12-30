@@ -4,15 +4,16 @@ use std::path::{Path, PathBuf};
 pub const MAX_AUDIO_UPLOAD_BYTES: usize = 100 * 1024 * 1024;
 /// Maximum accepted base64 string size corresponding to MAX_AUDIO_UPLOAD_BYTES.
 pub const MAX_AUDIO_UPLOAD_B64_LEN: usize = (MAX_AUDIO_UPLOAD_BYTES * 4) / 3 + 64;
-/// Maximum compressed model download size (120 MiB).
-pub const MAX_MODEL_DOWNLOAD_BYTES: u64 = 120 * 1024 * 1024;
-/// Maximum decompressed model size (220 MiB) — protects against gzip bombs.
-pub const MAX_DECOMPRESSED_MODEL_BYTES: u64 = 220 * 1024 * 1024;
+/// Maximum single model file download size (1.5 GiB — covers Whisper large-v3-turbo & safetensors).
+pub const MAX_MODEL_DOWNLOAD_BYTES: u64 = 1536 * 1024 * 1024;
+/// Maximum decompressed model size (1.8 GiB) — protects against gzip bombs.
+pub const MAX_DECOMPRESSED_MODEL_BYTES: u64 = 1800 * 1024 * 1024;
 /// Maximum in-memory samples per track during a live meeting (~4 hours @ 16 kHz).
 pub const MAX_MEETING_SAMPLES: usize = 16_000 * 60 * 60 * 4;
 
 const ALLOWED_MODEL_HOSTS: &[&str] = &[
     "huggingface.co",
+    "hf.co",
     "github.com",
     "raw.githubusercontent.com",
     "objects.githubusercontent.com",
@@ -104,11 +105,74 @@ pub fn validate_model_url(url: &str) -> Result<(), String> {
         .unwrap_or("")
         .to_lowercase();
 
-    if ALLOWED_MODEL_HOSTS.iter().any(|&h| host == h) {
+    let allowed = ALLOWED_MODEL_HOSTS.iter().any(|&h| host == h)
+        || host.ends_with(".huggingface.co")
+        || host.ends_with(".hf.co");
+
+    if allowed {
         Ok(())
     } else {
         Err(format!("Host de descarga de modelo no permitido: {host}"))
     }
+}
+
+/// Validates and normalizes a Hugging Face repository ID (`owner/repo`) or full `https://huggingface.co/owner/repo` URL.
+pub fn validate_hf_repo_id(input: &str) -> Result<String, String> {
+    let mut trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Err("Escribe un repositorio de Hugging Face (ej. oxide-lab/whisper-tiny-GGUF).".to_string());
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix("https://huggingface.co/")
+        .or_else(|| trimmed.strip_prefix("https://hf.co/"))
+        .or_else(|| trimmed.strip_prefix("http://huggingface.co/"))
+    {
+        trimmed = rest;
+    }
+    let clean = trimmed
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim_matches('/');
+
+    let parts: Vec<&str> = clean.split('/').collect();
+    if parts.len() < 2 {
+        return Err("Formato inválido. Usa `usuario/repositorio` o una URL de huggingface.co.".to_string());
+    }
+    let owner = parts[0];
+    let repo = parts[1];
+    let valid_seg = |s: &str| {
+        !s.is_empty()
+            && s.len() <= 96
+            && s != "."
+            && s != ".."
+            && !s.contains("..")
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    if !valid_seg(owner) || !valid_seg(repo) {
+        return Err("El repositorio contiene caracteres no permitidos.".to_string());
+    }
+    Ok(format!("{owner}/{repo}"))
+}
+
+/// Validates a relative file path inside a Hugging Face repository (e.g. `onnx/encoder_model.onnx`).
+pub fn validate_hf_rel_path(rel_path: &str) -> Result<String, String> {
+    let trimmed = rel_path.trim().trim_start_matches('/');
+    if trimmed.is_empty()
+        || trimmed.contains("..")
+        || trimmed.contains('\\')
+        || trimmed.contains('\0')
+        || trimmed.len() > 260
+    {
+        return Err("Ruta de archivo de Hugging Face inválida.".to_string());
+    }
+    if !trimmed.chars().all(|c| {
+        c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.' | '+')
+    }) {
+        return Err("Ruta de archivo de Hugging Face con caracteres inseguros.".to_string());
+    }
+    Ok(trimmed.to_string())
 }
 
 /// Validates base64 audio upload payload size before decoding to prevent OOM.
@@ -223,5 +287,29 @@ mod tests {
         assert!(validate_audio_upload_base64("AAAA").is_ok());
         assert_eq!(redact_secret("sk-1234567890abcdef"), "sk-••••def");
         assert_eq!(redact_secret("short"), "••••••••");
+    }
+
+    #[test]
+    fn validates_huggingface_repo_ids_and_paths() {
+        assert_eq!(
+            validate_hf_repo_id("oxide-lab/whisper-tiny-GGUF").unwrap(),
+            "oxide-lab/whisper-tiny-GGUF"
+        );
+        assert_eq!(
+            validate_hf_repo_id("https://huggingface.co/onnx-community/moonshine-tiny-ONNX/tree/main")
+                .unwrap(),
+            "onnx-community/moonshine-tiny-ONNX"
+        );
+        assert!(validate_hf_repo_id("../evil/repo").is_err());
+        assert!(validate_hf_repo_id("only-one-segment").is_err());
+        assert!(validate_hf_repo_id("owner/repo?bad=1").is_ok());
+
+        assert_eq!(
+            validate_hf_rel_path("onnx/encoder_model.onnx").unwrap(),
+            "onnx/encoder_model.onnx"
+        );
+        assert!(validate_hf_rel_path("../secret.bin").is_err());
+        assert!(validate_hf_rel_path("bad\\path.onnx").is_err());
+        assert!(validate_model_url("https://cdn-lfs.hf.co/repos/abc/model.gguf").is_ok());
     }
 }

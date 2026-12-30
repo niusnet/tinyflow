@@ -41,17 +41,20 @@ jobs:
               --repo "${{ github.repository }}" \
               --title "TinyFlow ${TAG}" \
               --notes "$(cat <<'EOF'
-          ## TinyFlow — Dictado local con TinyASR (75 idiomas)
+          ## TinyFlow — Dictado local Multi-Motor (TinyASR, Whisper, Moonshine & Hugging Face Hub)
 
           Descarga el instalador para tu sistema operativo en los archivos adjuntos (**Assets**) de abajo:
 
           - **Windows 11 (x64)**: `*_x64-setup.exe` (instalador NSIS recomendado) o `*_x64_en-US.msi`
           - **Android (ARM64)**: `TinyFlow-*-android-arm64.apk`
           - **macOS (Apple Silicon M1/M2/M3/M4/M5)**: `*_aarch64.dmg`
-          - **macOS (Intel)**: `*_x64.dmg`
           - **Linux (x64)**: `*_amd64.deb` o `*_amd64.AppImage`
 
-          > **Nota inicial:** Al abrir TinyFlow por primera vez, ve a **Idiomas** y descarga el paquete de Español (`~32 MB`) o cualquier otro de los 75 idiomas de TinyASR. Todo corre 100% local en tu dispositivo.
+          > **Motores soportados 100% offline en Rust puro:**
+          > - **TinyASR (INT4 Zipformer · 75 idiomas · ~30 MB)** — máxima velocidad en CPU y Android
+          > - **Whisper (GGUF cuantizado / Safetensors · 99 idiomas)** — descargable en 1 clic desde Hugging Face
+          > - **Moonshine (ONNX RoPE)** — sin relleno de 30s para frases rápidas
+          > - **Hugging Face Hub**: busca o pega cualquier repositorio `usuario/repositorio` compatible para descargarlo y usarlo al instante.
           EOF
           )"
           fi
@@ -71,10 +74,6 @@ jobs:
             os: macos-latest
             target: aarch64-apple-darwin
             args: "--target aarch64-apple-darwin"
-          - name: macOS Intel
-            os: macos-latest
-            target: x86_64-apple-darwin
-            args: "--target x86_64-apple-darwin"
           - name: Linux x64
             os: ubuntu-22.04
             target: ""

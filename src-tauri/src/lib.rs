@@ -3,22 +3,26 @@ pub mod audio_file;
 pub mod catalog;
 pub mod diarizer;
 pub mod engine;
+pub mod hf_hub;
 pub mod hotkey;
 pub mod injector;
 pub mod model_manager;
+pub mod multi_engine;
 pub mod pipeline;
 pub mod security;
 pub mod sessions;
 pub mod storage;
 
 use crate::audio::{AudioCapture, AudioDeviceInfo, AudioLevelEvent, analyze_waveform};
-use crate::engine::{PartialTranscriptEvent, TinyAsrRuntime};
+use crate::engine::{PartialTranscriptEvent, TinyAsrRuntime, TranscriptionResult};
+use crate::hf_hub::{HfModelStatus, HfRepoInspection, HfSearchHit};
 use crate::model_manager::ModelCatalogOverview;
+use crate::multi_engine::MultiEngineRuntime;
 use crate::pipeline::PipelineOutput;
 use crate::sessions::ExportedFileResult;
 use crate::storage::{
-    DiarizationMode, HistoryItem, LlmConfig, SessionRecord, Settings, Storage, UsageStats,
-    VocabularyData, compute_stats,
+    AsrEngineKind, CustomHfModel, DiarizationMode, HistoryItem, LlmConfig, SessionRecord, Settings,
+    Storage, UsageStats, VocabularyData, compute_stats,
 };
 use base64::Engine as _;
 use chrono::Utc;
@@ -83,7 +87,9 @@ pub struct AppState {
     pub vocabulary: Mutex<VocabularyData>,
     pub history: Mutex<Vec<HistoryItem>>,
     pub sessions: Mutex<Vec<SessionRecord>>,
+    pub custom_models: Mutex<Vec<CustomHfModel>>,
     pub runtime: Arc<Mutex<TinyAsrRuntime>>,
+    pub multi_runtime: Arc<Mutex<MultiEngineRuntime>>,
     active: Mutex<Option<ActiveDictation>>,
     active_meeting: Mutex<Option<ActiveMeeting>>,
     current_status: Mutex<DictationStatusEvent>,
@@ -98,11 +104,13 @@ impl AppState {
         let vocabulary = storage.load_vocabulary();
         let history = storage.load_history();
         let sessions = storage.load_sessions();
+        let custom_models = storage.load_custom_models();
         let runtime = Arc::new(Mutex::new(TinyAsrRuntime::new(
             storage.models_dir(),
             settings.threads,
             settings.use_tinypar,
         )));
+        let multi_runtime = Arc::new(Mutex::new(MultiEngineRuntime::default()));
 
         let initial_lang = settings.language.clone();
         Self {
@@ -111,7 +119,9 @@ impl AppState {
             vocabulary: Mutex::new(vocabulary),
             history: Mutex::new(history),
             sessions: Mutex::new(sessions),
+            custom_models: Mutex::new(custom_models),
             runtime,
+            multi_runtime,
             active: Mutex::new(None),
             active_meeting: Mutex::new(None),
             current_status: Mutex::new(DictationStatusEvent {
@@ -286,21 +296,98 @@ fn begin_dictation_session(
     );
 
     let runtime = state.runtime.clone();
+    let multi_runtime = state.multi_runtime.clone();
+    let models_dir = state.storage.models_dir();
+    let custom_models = state
+        .custom_models
+        .lock()
+        .map(|m| m.clone())
+        .unwrap_or_default();
     let app_handle = app.clone();
     let mode_owned = mode.to_string();
 
     std::thread::spawn(move || {
         let app_partial = app_handle.clone();
-        let result = engine::run_streaming_session(
-            runtime,
-            pcm_rx,
-            settings.clone(),
-            vocab.clone(),
-            cancelled.clone(),
-            move |partial: PartialTranscriptEvent| {
-                let _ = app_partial.emit("dictation-partial", partial);
-            },
-        );
+        let result = if settings.asr_engine != AsrEngineKind::TinyAsr
+            && let Some(model_id) = settings.active_model_id.as_deref()
+            && let Some(hf_model) = hf_hub::find_hf_model(model_id, &custom_models)
+            && hf_model.engine == settings.asr_engine
+        {
+            let started = std::time::Instant::now();
+            let engine_label = match hf_model.engine {
+                AsrEngineKind::Whisper => "Whisper",
+                AsrEngineKind::Moonshine => "Moonshine",
+                AsrEngineKind::TinyAsr => "TinyASR",
+            };
+            let _ = app_partial.emit(
+                "dictation-partial",
+                PartialTranscriptEvent {
+                    committed: String::new(),
+                    open: format!("Grabando para {engine_label} ({})...", hf_model.name),
+                    tail: String::new(),
+                    full_preview: format!("Grabando para {engine_label}..."),
+                    language: settings.language.clone(),
+                },
+            );
+            let mut pcm_buf = Vec::<f32>::new();
+            while let Ok(chunk) = pcm_rx.recv() {
+                if cancelled.load(Ordering::Relaxed) {
+                    break;
+                }
+                if pcm_buf.len() < security::MAX_MEETING_SAMPLES {
+                    let rem = security::MAX_MEETING_SAMPLES - pcm_buf.len();
+                    pcm_buf.extend_from_slice(&chunk[..chunk.len().min(rem)]);
+                }
+            }
+            if cancelled.load(Ordering::Relaxed) {
+                Ok(TranscriptionResult {
+                    raw_text: String::new(),
+                    language: settings.language.clone(),
+                    model_file: hf_model.id.clone(),
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    word_count: 0,
+                })
+            } else {
+                emit_status(
+                    &app_handle,
+                    DictationStatusEvent {
+                        state: "processing".to_string(),
+                        mode: mode_owned.clone(),
+                        language: settings.language.clone(),
+                        message: Some(format!("Transcribiendo con {engine_label}...")),
+                        final_text: None,
+                    },
+                );
+                let dur_ms = started.elapsed().as_millis() as u64;
+                multi_runtime
+                    .lock()
+                    .map_err(|_| "Multi-engine lock poisoned".to_string())
+                    .and_then(|mut rt| {
+                        rt.transcribe(&models_dir, &hf_model, &pcm_buf, &settings.language)
+                    })
+                    .map(|out| {
+                        let wc = out.raw_text.split_whitespace().count();
+                        TranscriptionResult {
+                            raw_text: out.raw_text,
+                            language: out.language,
+                            model_file: out.model_label,
+                            duration_ms: dur_ms,
+                            word_count: wc,
+                        }
+                    })
+            }
+        } else {
+            engine::run_streaming_session(
+                runtime,
+                pcm_rx,
+                settings.clone(),
+                vocab.clone(),
+                cancelled.clone(),
+                move |partial: PartialTranscriptEvent| {
+                    let _ = app_partial.emit("dictation-partial", partial);
+                },
+            )
+        };
 
         if cancelled.load(Ordering::Relaxed) {
             emit_status(
@@ -724,13 +811,21 @@ fn finish_meeting_session(app: &AppHandle, cancel: bool) {
         .map(|v| v.clone())
         .unwrap_or_default();
     let runtime = state.runtime.clone();
+    let multi_runtime = state.multi_runtime.clone();
+    let custom_models = state
+        .custom_models
+        .lock()
+        .map(|m| m.clone())
+        .unwrap_or_default();
     let models_dir = state.storage.models_dir();
     let app_done = app.clone();
 
     tauri::async_runtime::spawn(async move {
         match sessions::build_session_record(
             runtime,
+            multi_runtime,
             &models_dir,
+            custom_models,
             title.clone(),
             "live_meeting",
             None,
@@ -941,6 +1036,127 @@ fn delete_model(state: State<'_, AppState>, id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn list_hf_models(state: State<'_, AppState>) -> Result<Vec<HfModelStatus>, String> {
+    let settings = state
+        .settings
+        .lock()
+        .map_err(|_| "Settings lock error")?
+        .clone();
+    let custom = state
+        .custom_models
+        .lock()
+        .map_err(|_| "Custom models lock error")?
+        .clone();
+    Ok(hf_hub::list_hf_model_statuses(
+        &state.storage.models_dir(),
+        &custom,
+        settings.asr_engine,
+        settings.active_model_id.as_deref(),
+    ))
+}
+
+#[tauri::command]
+async fn search_huggingface(
+    query: String,
+    engine: Option<AsrEngineKind>,
+) -> Result<Vec<HfSearchHit>, String> {
+    hf_hub::search_huggingface_models(&query, engine).await
+}
+
+#[tauri::command]
+async fn inspect_huggingface_repo(repo_input: String) -> Result<HfRepoInspection, String> {
+    hf_hub::inspect_huggingface_repo(&repo_input).await
+}
+
+#[tauri::command]
+async fn import_and_download_hf_model(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    model: CustomHfModel,
+) -> Result<CustomHfModel, String> {
+    // Validate repo & paths before touching disk
+    let safe_repo = security::validate_hf_repo_id(&model.repo_id)?;
+    let mut sanitized = model;
+    sanitized.repo_id = safe_repo;
+    sanitized.id = security::sanitize_filename(&sanitized.id, "hf_model");
+
+    if sanitized.custom {
+        let mut custom = state
+            .custom_models
+            .lock()
+            .map_err(|_| "Custom models lock error")?;
+        if let Some(existing) = custom.iter_mut().find(|m| m.id == sanitized.id) {
+            *existing = sanitized.clone();
+        } else {
+            custom.push(sanitized.clone());
+        }
+        state.storage.save_custom_models(&custom)?;
+    }
+
+    let models_dir = state.storage.models_dir();
+    let app_ev = app.clone();
+    hf_hub::download_hf_model(&models_dir, &sanitized, move |ev| {
+        let _ = app_ev.emit("model-download-progress", ev);
+    })
+    .await?;
+
+    Ok(sanitized)
+}
+
+#[tauri::command]
+fn delete_hf_model(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let custom_snapshot = state
+        .custom_models
+        .lock()
+        .map_err(|_| "Custom models lock error")?
+        .clone();
+    let model = hf_hub::find_hf_model(&id, &custom_snapshot)
+        .ok_or_else(|| format!("Modelo '{id}' no encontrado."))?;
+
+    if let Ok(mut mrt) = state.multi_runtime.lock() {
+        mrt.clear_cache();
+    }
+    hf_hub::delete_hf_model_files(&state.storage.models_dir(), &model)?;
+
+    if model.custom {
+        let mut custom = state
+            .custom_models
+            .lock()
+            .map_err(|_| "Custom models lock error")?;
+        custom.retain(|m| m.id != id);
+        state.storage.save_custom_models(&custom)?;
+    }
+
+    // If this model was active, revert gracefully to TinyASR
+    if let Ok(mut cfg) = state.settings.lock()
+        && cfg.active_model_id.as_deref() == Some(id.as_str())
+    {
+        cfg.asr_engine = AsrEngineKind::TinyAsr;
+        cfg.active_model_id = None;
+        let _ = state.storage.save_settings(&cfg);
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
+fn select_asr_model(
+    state: State<'_, AppState>,
+    engine: AsrEngineKind,
+    model_id: Option<String>,
+) -> Result<Settings, String> {
+    let mut cfg = state.settings.lock().map_err(|_| "Settings lock error")?;
+    cfg.asr_engine = engine;
+    cfg.active_model_id = if engine == AsrEngineKind::TinyAsr {
+        None
+    } else {
+        model_id
+    };
+    state.storage.save_settings(&cfg)?;
+    Ok(cfg.clone())
+}
+
+#[tauri::command]
 fn list_audio_devices() -> Vec<AudioDeviceInfo> {
     audio::list_input_devices()
 }
@@ -1101,6 +1317,12 @@ async fn transcribe_audio_file(
         .map_err(|_| "Vocabulary lock error")?
         .clone();
     let runtime = state.runtime.clone();
+    let multi_runtime = state.multi_runtime.clone();
+    let custom_models = state
+        .custom_models
+        .lock()
+        .map(|m| m.clone())
+        .unwrap_or_default();
     let models_dir = state.storage.models_dir();
     let transcripts_dir = state.storage.transcripts_dir();
 
@@ -1125,7 +1347,9 @@ async fn transcribe_audio_file(
 
     let record = sessions::build_session_record(
         runtime,
+        multi_runtime,
         &models_dir,
+        custom_models,
         clean_title,
         "audio_file",
         Some(file_name),
@@ -1481,6 +1705,12 @@ pub fn run() {
             list_models,
             download_model,
             delete_model,
+            list_hf_models,
+            search_huggingface,
+            inspect_huggingface_repo,
+            import_and_download_hf_model,
+            delete_hf_model,
+            select_asr_model,
             list_audio_devices,
             list_output_audio_devices,
             start_dictation,

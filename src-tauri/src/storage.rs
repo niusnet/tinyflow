@@ -110,6 +110,46 @@ impl Default for LlmConfig {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
+pub enum AsrEngineKind {
+    /// Default ultra-fast INT4 Zipformer engine (75 languages, ~30 MB per pack)
+    #[default]
+    TinyAsr,
+    /// Pure-Rust Candle Whisper engine (GGUF quantized & Safetensors from Hugging Face, 99 languages)
+    Whisper,
+    /// Pure-Rust tract-onnx Moonshine engine (RoPE edge models from Hugging Face, zero 30s padding)
+    Moonshine,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HfModelFileSpec {
+    /// Relative path inside the Hugging Face repo (e.g. `whisper-tiny-q4_0.gguf` or `onnx/encoder_model.onnx`)
+    pub remote_path: String,
+    /// Optional separate Hugging Face repo for companion files (e.g. `openai/whisper-small` for config/tokenizer)
+    pub remote_repo: Option<String>,
+    /// Safe single-segment local filename stored inside the model's folder (e.g. `model.gguf`, `config.json`)
+    pub local_name: String,
+    /// Expected size in bytes (0 if unknown)
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CustomHfModel {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub repo_id: String,
+    pub engine: AsrEngineKind,
+    /// Format hint: "gguf", "safetensors", "onnx", or "tzf"
+    pub format: String,
+    pub quantization: String,
+    pub languages: Vec<String>,
+    pub size_mb: f32,
+    pub files: Vec<HfModelFileSpec>,
+    pub custom: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
 pub enum SessionAudioSource {
     /// Capture both Microphone (Tú) and System Output Audio (Llamada) simultaneously
     #[default]
@@ -126,7 +166,11 @@ pub struct Settings {
     pub shortcut: String,
     pub meeting_shortcut: String,
     pub hotkey_mode: HotkeyMode,
-    /// "auto" (uses TinyLID across installed models) or a specific TinyASR language code like "es", "en"
+    /// Active ASR engine backend (`tinyasr`, `whisper`, `moonshine`)
+    pub asr_engine: AsrEngineKind,
+    /// Active non-TinyASR model ID (e.g. `whisper-tiny-q4`, `moonshine-tiny-en`, or a custom HF import ID)
+    pub active_model_id: Option<String>,
+    /// "auto" (uses TinyLID across installed models) or a specific language code like "es", "en"
     pub language: String,
     /// Fallback language when TinyLID is uncertain or not installed
     pub fallback_language: String,
@@ -172,6 +216,8 @@ impl Default for Settings {
             shortcut: default_shortcut,
             meeting_shortcut: default_meeting_shortcut,
             hotkey_mode: HotkeyMode::Smart,
+            asr_engine: AsrEngineKind::TinyAsr,
+            active_model_id: None,
             language: "es".to_string(),
             fallback_language: "es".to_string(),
             microphone: None,
@@ -395,6 +441,14 @@ impl Storage {
 
     pub fn save_sessions(&self, items: &[SessionRecord]) -> Result<(), String> {
         write_json_atomic(&self.root.join("sessions.json"), &items)
+    }
+
+    pub fn load_custom_models(&self) -> Vec<CustomHfModel> {
+        read_json(&self.root.join("custom_models.json")).unwrap_or_default()
+    }
+
+    pub fn save_custom_models(&self, items: &[CustomHfModel]) -> Result<(), String> {
+        write_json_atomic(&self.root.join("custom_models.json"), &items)
     }
 }
 

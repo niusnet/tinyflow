@@ -5,6 +5,50 @@ export type LlmProvider = "none" | "ollama" | "open_ai_compatible";
 export type DiarizationMode = "neural_local" | "lightweight_acoustic" | "external_api";
 export type DiarizationApiProvider = "deepgram" | "custom_endpoint";
 export type SessionAudioSource = "both" | "mic_only" | "system_only";
+export type AsrEngineKind = "tiny_asr" | "whisper" | "moonshine";
+
+export interface HfModelFileSpec {
+  remote_path: string;
+  remote_repo: string | null;
+  local_name: string;
+  size_bytes: number;
+}
+
+export interface CustomHfModel {
+  id: string;
+  name: string;
+  description: string;
+  repo_id: string;
+  engine: AsrEngineKind;
+  format: string;
+  quantization: string;
+  languages: string[];
+  size_mb: number;
+  files: HfModelFileSpec[];
+  custom: boolean;
+}
+
+export interface HfModelStatus {
+  model: CustomHfModel;
+  installed: boolean;
+  size_on_disk_bytes: number;
+  active: boolean;
+}
+
+export interface HfSearchHit {
+  repo_id: string;
+  author: string;
+  downloads: number;
+  likes: number;
+  detected_engine: AsrEngineKind | null;
+  tags: string[];
+}
+
+export interface HfRepoInspection {
+  repo_id: string;
+  candidates: CustomHfModel[];
+  note: string | null;
+}
 
 export interface PlatformInfo {
   os: string;
@@ -33,6 +77,8 @@ export interface Settings {
   shortcut: string;
   meeting_shortcut: string;
   hotkey_mode: HotkeyMode;
+  asr_engine: AsrEngineKind;
+  active_model_id: string | null;
   language: string;
   fallback_language: string;
   microphone: string | null;
