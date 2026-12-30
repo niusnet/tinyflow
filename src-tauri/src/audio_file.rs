@@ -182,4 +182,22 @@ mod tests {
         assert!(decoded.duration_ms >= 990 && decoded.duration_ms <= 1010);
         assert_eq!(decoded.pcm_16k.len(), sr);
     }
+
+    #[test]
+    fn rejects_empty_or_corrupt_audio_bytes() {
+        assert!(decode_audio_bytes(vec![], Some("empty.wav")).is_err());
+        assert!(decode_audio_bytes(b"not a real audio file".to_vec(), Some("bad.mp3")).is_err());
+    }
+
+    #[test]
+    fn wav_encoder_clamps_out_of_range_samples() {
+        let wav = encode_wav_16k_mono(&[-5.0, 0.0, 5.0]);
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(wav.len(), 44 + 6);
+        let decoded = decode_audio_bytes(wav, Some("clamped.wav")).unwrap();
+        assert_eq!(decoded.pcm_16k.len(), 3);
+        assert!(decoded.pcm_16k[0] <= -0.99);
+        assert!(decoded.pcm_16k[2] >= 0.99);
+    }
 }
+

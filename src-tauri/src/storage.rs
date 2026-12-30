@@ -363,7 +363,14 @@ impl Storage {
     }
 
     pub fn save_settings(&self, settings: &Settings) -> Result<(), String> {
-        write_json_atomic(&self.root.join("settings.json"), settings)
+        let path = self.root.join("settings.json");
+        write_json_atomic(&path, settings)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+        }
+        Ok(())
     }
 
     pub fn load_vocabulary(&self) -> VocabularyData {
@@ -455,3 +462,104 @@ fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), String>
     fs::rename(&tmp, path).map_err(|e| format!("Failed to replace {}: {e}", path.display()))?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Duration;
+
+    fn temp_store(tag: &str) -> (PathBuf, Storage) {
+        let dir = std::env::temp_dir().join(format!("tinyflow_test_{tag}_{}", uuid::Uuid::new_v4()));
+        let store = Storage::new(dir.clone()).expect("create temp store");
+        (dir, store)
+    }
+
+    #[test]
+    fn settings_vocabulary_history_and_sessions_roundtrip_and_restrict_permissions() {
+        let (dir, store) = temp_store("roundtrip");
+
+        let settings = Settings {
+            language: "en".into(),
+            auto_copy_transcript: true,
+            system_audio_device: Some("Speakers (Realtek)".into()),
+            session_audio_source: SessionAudioSource::SystemOnly,
+            ..Settings::default()
+        };
+        store.save_settings(&settings).unwrap();
+        let loaded = store.load_settings();
+        assert_eq!(loaded.language, "en");
+        assert!(loaded.auto_copy_transcript);
+        assert_eq!(loaded.system_audio_device.as_deref(), Some("Speakers (Realtek)"));
+        assert_eq!(loaded.session_audio_source, SessionAudioSource::SystemOnly);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(dir.join("settings.json"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "settings.json must be owner-only (0600)");
+        }
+
+        let vocab = VocabularyData {
+            dictionary: vec![DictionaryEntry {
+                id: "d1".into(),
+                term: "TinyFlow".into(),
+                aliases: vec!["tiny flow".into()],
+                enabled: true,
+            }],
+            snippets: vec![],
+        };
+        store.save_vocabulary(&vocab).unwrap();
+        assert_eq!(store.load_vocabulary().dictionary.len(), 1);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compute_stats_calculates_wpm_time_saved_and_streak() {
+        assert_eq!(compute_stats(&[]).total_dictations, 0);
+
+        let now = Utc::now();
+        let items = vec![
+            HistoryItem {
+                id: "1".into(),
+                timestamp: now - Duration::days(1),
+                language: "es".into(),
+                model_file: "en-es-it-pt.tzf".into(),
+                raw_text: "uno".into(),
+                final_text: "uno".into(),
+                pipeline_mode: PipelineMode::Hybrid,
+                llm_used: false,
+                duration_ms: 30_000, // 0.5 min
+                word_count: 80,
+                wpm: 160,
+            },
+            HistoryItem {
+                id: "2".into(),
+                timestamp: now,
+                language: "es".into(),
+                model_file: "en-es-it-pt.tzf".into(),
+                raw_text: "dos".into(),
+                final_text: "dos".into(),
+                pipeline_mode: PipelineMode::Hybrid,
+                llm_used: false,
+                duration_ms: 30_000, // 0.5 min
+                word_count: 80,
+                wpm: 160,
+            },
+        ];
+
+        let stats = compute_stats(&items);
+        assert_eq!(stats.total_dictations, 2);
+        assert_eq!(stats.total_words, 160);
+        assert_eq!(stats.average_wpm, 160);
+        assert_eq!(stats.words_today, 80);
+        assert_eq!(stats.streak_days, 2);
+        // 160 words @ 40 WPM = 4.0 min typing - 1.0 min dictating = 3.0 min saved
+        assert!((stats.estimated_minutes_saved - 3.0).abs() < 0.01);
+    }
+}
+

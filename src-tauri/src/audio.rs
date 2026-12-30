@@ -102,8 +102,8 @@ pub fn list_output_devices() -> Vec<AudioDeviceInfo> {
                 }
             }
         }
-        if out.is_empty() {
-            if let Ok(devices) = host.output_devices() {
+        if out.is_empty()
+            && let Ok(devices) = host.output_devices() {
                 for dev in devices {
                     if let Ok(name) = dev.name() {
                         let is_default = default_name.as_deref() == Some(name.as_str());
@@ -111,7 +111,6 @@ pub fn list_output_devices() -> Vec<AudioDeviceInfo> {
                     }
                 }
             }
-        }
     }
 
     out
@@ -389,11 +388,10 @@ pub fn start_system_loopback_capture(
                 _ => None,
             };
 
-            if let Some(st) = stream {
-                if st.play().is_ok() {
+            if let Some(st) = stream
+                && st.play().is_ok() {
                     return Ok(Some(st));
                 }
-            }
             Ok(None)
         })();
 
@@ -456,3 +454,28 @@ pub fn analyze_waveform(mono: &[f32], count: usize) -> (f32, Vec<f32>) {
         .collect();
     (rms, bars)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn analyze_waveform_handles_empty_silence_and_loud_signal() {
+        let (rms_empty, bars_empty) = analyze_waveform(&[], 8);
+        assert_eq!(rms_empty, 0.0);
+        assert_eq!(bars_empty.len(), 8);
+
+        let (rms_zero, bars_zero) = analyze_waveform(&[0.0; 256], 12);
+        assert_eq!(rms_zero, 0.0);
+        assert!(bars_zero.iter().all(|&b| (b - 0.08).abs() < 1e-5));
+
+        let loud: Vec<f32> = (0..1024)
+            .map(|i| (2.0 * std::f32::consts::PI * 440.0 * i as f32 / 16000.0).sin())
+            .collect();
+        let (rms_loud, bars_loud) = analyze_waveform(&loud, 12);
+        assert!((0.5..=1.0).contains(&rms_loud));
+        assert_eq!(bars_loud.len(), 12);
+        assert!(bars_loud.iter().all(|&b| (0.08..=1.0).contains(&b)));
+    }
+}
+

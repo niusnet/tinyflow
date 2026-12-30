@@ -79,6 +79,7 @@ fn flush_bucket(words: &[tinyasr::Word]) -> TurnCandidate {
 /// - Option 1 (`NeuralLocal`): WeSpeaker ResNet34-LM ONNX embeddings via pure-Rust `tract-onnx`
 /// - Option 2 (`LightweightAcoustic`): Zero-extra-model pure-Rust acoustic MFCC/log-Mel/F0 clustering
 /// - Option 3 (`ExternalApi`): Deepgram or custom Pyannote-compatible HTTP endpoint + automatic local fallback
+#[allow(clippy::too_many_arguments)]
 pub async fn diarize_turns(
     pcm_16k: &[f32],
     mut turns: Vec<TurnCandidate>,
@@ -122,22 +123,22 @@ pub async fn diarize_turns(
 
                 match neural_res {
                     Ok(labeled) => {
-                        return DiarizationResult {
+                        DiarizationResult {
                             turns: labeled,
                             used_mode: DiarizationMode::NeuralLocal,
                             note: Some("Diarización neural local (WeSpeaker ResNet34 ONNX)".to_string()),
-                        };
+                        }
                     }
                     Err(err) => {
                         log::warn!("Neural diarization fallback to acoustic: {err}");
                         assign_acoustic_speakers(pcm_16k, &mut turns, max_k, threshold);
-                        return DiarizationResult {
+                        DiarizationResult {
                             turns,
                             used_mode: DiarizationMode::LightweightAcoustic,
                             note: Some(format!(
                                 "Respaldo a diarización acústica ligera ({err})"
                             )),
-                        };
+                        }
                     }
                 }
             } else {
@@ -185,6 +186,37 @@ pub async fn diarize_turns(
 
 // ───────────────────── Option 1: Pure-Rust tract-onnx WeSpeaker Neural Embeddings ─────────────────────
 
+type WeSpeakerPlan = SimplePlan<
+    InferenceFact,
+    Box<dyn tract_onnx::tract_hir::infer::InferenceOp>,
+    Graph<InferenceFact, Box<dyn tract_onnx::tract_hir::infer::InferenceOp>>,
+>;
+
+type WeSpeakerCacheEntry = (std::path::PathBuf, std::sync::Arc<WeSpeakerPlan>);
+
+fn get_cached_wespeaker(onnx_path: &Path) -> Result<std::sync::Arc<WeSpeakerPlan>, String> {
+    use std::sync::{Arc, Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<Option<WeSpeakerCacheEntry>>> = OnceLock::new();
+
+    let lock = CACHE.get_or_init(|| Mutex::new(None));
+    let mut guard = lock.lock().map_err(|_| "ONNX cache lock error")?;
+    if let Some((cached_path, plan)) = guard.as_ref()
+        && cached_path == onnx_path
+    {
+        return Ok(plan.clone());
+    }
+
+    let model = tract_onnx::onnx()
+        .model_for_path(onnx_path)
+        .map_err(|e| format!("Error abriendo modelo ONNX: {e}"))?
+        .into_runnable()
+        .map_err(|e| format!("Error compilando grafo ONNX en tract: {e}"))?;
+
+    let arc = Arc::new(model);
+    *guard = Some((onnx_path.to_path_buf(), arc.clone()));
+    Ok(arc)
+}
+
 fn run_neural_wespeaker_diarization(
     pcm_16k: &[f32],
     mut turns: Vec<TurnCandidate>,
@@ -192,11 +224,7 @@ fn run_neural_wespeaker_diarization(
     max_speakers: usize,
     threshold: f32,
 ) -> Result<Vec<TurnCandidate>, String> {
-    let model = tract_onnx::onnx()
-        .model_for_path(onnx_path)
-        .map_err(|e| format!("Error abriendo modelo ONNX: {e}"))?
-        .into_runnable()
-        .map_err(|e| format!("Error compilando grafo ONNX en tract: {e}"))?;
+    let model = get_cached_wespeaker(onnx_path)?;
 
     let mut embeddings: Vec<Option<Vec<f32>>> = Vec::with_capacity(turns.len());
     for turn in &turns {
@@ -228,7 +256,7 @@ fn run_neural_wespeaker_diarization(
     }
 
     let labels = cluster_embeddings(&embeddings, max_speakers, threshold);
-    for (turn, spk) in turns.iter_mut().zip(labels.into_iter()) {
+    for (turn, spk) in turns.iter_mut().zip(labels) {
         turn.speaker_index = spk;
     }
     Ok(turns)
@@ -255,7 +283,7 @@ fn assign_acoustic_speakers(
     // Acoustic features have slightly higher cosine baseline than deep embeddings
     let acoustic_threshold = (threshold + 0.16).clamp(0.72, 0.94);
     let labels = cluster_embeddings(&embeddings, max_speakers, acoustic_threshold);
-    for (turn, spk) in turns.iter_mut().zip(labels.into_iter()) {
+    for (turn, spk) in turns.iter_mut().zip(labels) {
         turn.speaker_index = spk;
     }
 }
@@ -385,9 +413,10 @@ async fn run_external_api_diarization(
     language: &str,
     config: &DiarizationApiConfig,
 ) -> Result<String, String> {
-    if config.endpoint.trim().is_empty() {
-        return Err("Endpoint de API de diarización no configurado".to_string());
-    }
+    let safe_endpoint = crate::security::validate_external_endpoint(
+        &config.endpoint,
+        !config.api_key.trim().is_empty(),
+    )?;
 
     let wav_bytes = encode_wav_16k_mono(pcm_16k);
     let client = reqwest::Client::builder()
@@ -400,7 +429,7 @@ async fn run_external_api_diarization(
             if config.api_key.trim().is_empty() {
                 return Err("Falta la API key de Deepgram".to_string());
             }
-            let base = config.endpoint.trim_end_matches('/');
+            let base = safe_endpoint.trim_end_matches('/');
             let lang_code = language.split(['-', '_']).next().unwrap_or("es");
             let url = format!(
                 "{base}?model=nova-2&diarize=true&utterances=true&language={lang_code}"
@@ -438,7 +467,7 @@ async fn run_external_api_diarization(
         }
         DiarizationApiProvider::CustomEndpoint => {
             let mut req = client
-                .post(config.endpoint.trim())
+                .post(&safe_endpoint)
                 .header("Content-Type", "audio/wav")
                 .body(wav_bytes);
             if !config.api_key.trim().is_empty() {
@@ -510,13 +539,17 @@ fn extract_log_mel_80(samples: &[f32], apply_cmvn: bool) -> (usize, Vec<f32>) {
         return (0, Vec::new());
     }
 
-    let num_frames = (samples.len() - WIN_LEN) / HOP_LEN + 1;
-    let filters = build_mel_filterbank(16_000.0, N_FFT, N_MELS, 20.0, 7600.0);
+    use std::sync::OnceLock;
+    static FILTERS: OnceLock<Vec<Vec<(usize, f32)>>> = OnceLock::new();
+    static WINDOW: OnceLock<Vec<f32>> = OnceLock::new();
 
-    // Precompute Povey/Hamming window
-    let window: Vec<f32> = (0..WIN_LEN)
-        .map(|n| 0.54 - 0.46 * (2.0 * PI * n as f32 / (WIN_LEN - 1) as f32).cos())
-        .collect();
+    let num_frames = (samples.len() - WIN_LEN) / HOP_LEN + 1;
+    let filters = FILTERS.get_or_init(|| build_mel_filterbank(16_000.0, N_FFT, N_MELS, 20.0, 7600.0));
+    let window = WINDOW.get_or_init(|| {
+        (0..WIN_LEN)
+            .map(|n| 0.54 - 0.46 * (2.0 * PI * n as f32 / (WIN_LEN - 1) as f32).cos())
+            .collect()
+    });
 
     let mut out = vec![0.0f32; num_frames * N_MELS];
     let mut re = [0.0f32; N_FFT];
@@ -752,4 +785,76 @@ mod tests {
         assign_acoustic_speakers(&pcm, &mut turns, 4, 0.65);
         assert_ne!(turns[0].speaker_index, turns[1].speaker_index);
     }
+
+    #[test]
+    fn clustering_respects_max_speakers_and_short_turn_inheritance() {
+        let embeddings = vec![
+            Some(vec![1.0, 0.0, 0.0]),
+            None, // short filler inherits speaker 0
+            Some(vec![0.0, 1.0, 0.0]),
+            Some(vec![0.0, 0.0, 1.0]), // exceeds max_speakers=2, must map to 0 or 1
+        ];
+        let labels = cluster_embeddings(&embeddings, 2, 0.8);
+        assert_eq!(labels[0], 0);
+        assert_eq!(labels[1], 0);
+        assert_eq!(labels[2], 1);
+        assert!(labels[3] < 2);
+    }
+
+    #[test]
+    fn group_words_splits_very_long_monologue_turns() {
+        let mut words = Vec::new();
+        for i in 0..40 {
+            let start = i as f32 * 1.0;
+            words.push(tinyasr::Word {
+                text: format!("w{i}"),
+                start,
+                end: start + 0.8,
+                join: false,
+            });
+        }
+        let turns = group_words_into_turns(&words);
+        assert!(turns.len() >= 2, "40s speech should split into >=2 turns");
+    }
+
+    #[tokio::test]
+    async fn external_api_diarization_rejects_ssrf_and_falls_back_cleanly() {
+        let sr = 16_000;
+        let pcm = vec![0.1f32; sr * 4];
+        let turns = vec![
+            TurnCandidate {
+                start_sec: 0.0,
+                end_sec: 1.5,
+                text: "Primera intervención.".into(),
+                speaker_index: 0,
+            },
+            TurnCandidate {
+                start_sec: 2.0,
+                end_sec: 3.5,
+                text: "Segunda intervención.".into(),
+                speaker_index: 0,
+            },
+        ];
+        let api_cfg = DiarizationApiConfig {
+            provider: DiarizationApiProvider::CustomEndpoint,
+            endpoint: "http://169.254.169.254/latest/meta-data".into(),
+            api_key: "secret".into(),
+            timeout_ms: 5_000,
+        };
+        let res = diarize_turns(
+            &pcm,
+            turns,
+            "es",
+            DiarizationMode::ExternalApi,
+            4,
+            0.65,
+            Path::new("/nonexistent"),
+            &api_cfg,
+        )
+        .await;
+        assert_eq!(res.turns.len(), 2);
+        assert_eq!(res.used_mode, DiarizationMode::LightweightAcoustic);
+        assert!(res.note.unwrap_or_default().contains("respaldo local offline"));
+    }
 }
+

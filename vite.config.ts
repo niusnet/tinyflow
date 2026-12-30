@@ -21,4 +21,17 @@ export default defineConfig({
       ignored: ["**/src-tauri/**", "**/crates/**"],
     },
   },
+  build: {
+    target: "es2022",
+    sourcemap: false,
+    cssMinify: true,
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          "react-vendor": ["react", "react-dom"],
+          icons: ["lucide-react"],
+        },
+      },
+    },
+  },
 });

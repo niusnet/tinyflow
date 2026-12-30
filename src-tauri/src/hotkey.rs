@@ -66,14 +66,13 @@ impl HotkeyStateMachine {
                     HotkeyAction::Stop
                 } else if !self.recording {
                     // Check if this is the second tap of a quick double-tap
-                    if let Some(prev) = self.last_quick_tap_at {
-                        if now.duration_since(prev) <= Duration::from_millis(380) {
+                    if let Some(prev) = self.last_quick_tap_at
+                        && now.duration_since(prev) <= Duration::from_millis(380) {
                             self.recording = true;
                             self.locked = true;
                             self.last_quick_tap_at = None;
                             return HotkeyAction::StartLocked;
                         }
-                    }
                     self.recording = true;
                     self.locked = false;
                     HotkeyAction::StartHold
@@ -171,8 +170,8 @@ pub fn register_shortcuts(
     .map_err(|e| format!("No se pudo registrar el atajo global '{dictation_shortcut_str}': {e}"))?;
 
     let meeting_trimmed = meeting_shortcut_str.trim();
-    if !meeting_trimmed.is_empty() && !meeting_trimmed.eq_ignore_ascii_case(dictation_shortcut_str.trim()) {
-        if let Ok(meeting_sc) = meeting_trimmed.parse::<Shortcut>() {
+    if !meeting_trimmed.is_empty() && !meeting_trimmed.eq_ignore_ascii_case(dictation_shortcut_str.trim())
+        && let Ok(meeting_sc) = meeting_trimmed.parse::<Shortcut>() {
             let meeting_cb = Arc::new(on_meeting_toggle);
             if let Err(err) = gs.on_shortcut(meeting_sc, move |_app, _sc, event| {
                 if event.state() == ShortcutState::Pressed {
@@ -182,7 +181,6 @@ pub fn register_shortcuts(
                 log::warn!("No se pudo registrar atajo de reuniones '{meeting_trimmed}': {err}");
             }
         }
-    }
 
     Ok(())
 }
@@ -220,4 +218,47 @@ mod tests {
         let t3 = t2 + Duration::from_secs(4);
         assert_eq!(sm.on_press(HotkeyMode::Smart, t3), HotkeyAction::Stop);
     }
+
+    #[test]
+    fn push_to_talk_toggle_repeat_debounce_and_reset() {
+        let mut sm = HotkeyStateMachine::default();
+        let t0 = Instant::now();
+
+        // PushToTalk ignores OS key-repeat events while held
+        assert_eq!(sm.on_press(HotkeyMode::PushToTalk, t0), HotkeyAction::StartHold);
+        assert_eq!(
+            sm.on_press(HotkeyMode::PushToTalk, t0 + Duration::from_millis(50)),
+            HotkeyAction::None
+        );
+        assert_eq!(
+            sm.on_release(HotkeyMode::PushToTalk, t0 + Duration::from_millis(400)),
+            HotkeyAction::Stop
+        );
+
+        // Toggle starts on first press, ignores release, stops on second press
+        let t1 = t0 + Duration::from_secs(1);
+        assert_eq!(sm.on_press(HotkeyMode::Toggle, t1), HotkeyAction::StartLocked);
+        assert_eq!(
+            sm.on_release(HotkeyMode::Toggle, t1 + Duration::from_millis(100)),
+            HotkeyAction::None
+        );
+        let t2 = t1 + Duration::from_secs(2);
+        assert_eq!(sm.on_press(HotkeyMode::Toggle, t2), HotkeyAction::Stop);
+        assert_eq!(
+            sm.on_release(HotkeyMode::Toggle, t2 + Duration::from_millis(80)),
+            HotkeyAction::None
+        );
+
+        // Reset clears active state cleanly
+        assert_eq!(
+            sm.on_press(HotkeyMode::Toggle, t2 + Duration::from_secs(1)),
+            HotkeyAction::StartLocked
+        );
+        sm.reset();
+        assert_eq!(
+            sm.on_press(HotkeyMode::Toggle, t2 + Duration::from_secs(2)),
+            HotkeyAction::StartLocked
+        );
+    }
 }
+

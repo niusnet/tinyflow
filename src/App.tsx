@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import {
   BookOpen,
   Check,
@@ -14,13 +14,6 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { HistoryView } from "./components/HistoryView";
-import { ModelsView } from "./components/ModelsView";
-import { PillOverlay } from "./components/PillOverlay";
-import { PipelineView } from "./components/PipelineView";
-import { SessionsView } from "./components/SessionsView";
-import { SettingsView } from "./components/SettingsView";
-import { VocabularyView } from "./components/VocabularyView";
 import { api, isTauriRuntime, listenEvent } from "./lib/tauriBridge";
 import type {
   AudioDeviceInfo,
@@ -36,6 +29,28 @@ import type {
   VocabularyData,
 } from "./lib/types";
 import { WebAudioStreamer } from "./lib/webAudioCapture";
+
+const HistoryView = lazy(() =>
+  import("./components/HistoryView").then((m) => ({ default: m.HistoryView }))
+);
+const ModelsView = lazy(() =>
+  import("./components/ModelsView").then((m) => ({ default: m.ModelsView }))
+);
+const PillOverlay = lazy(() =>
+  import("./components/PillOverlay").then((m) => ({ default: m.PillOverlay }))
+);
+const PipelineView = lazy(() =>
+  import("./components/PipelineView").then((m) => ({ default: m.PipelineView }))
+);
+const SessionsView = lazy(() =>
+  import("./components/SessionsView").then((m) => ({ default: m.SessionsView }))
+);
+const SettingsView = lazy(() =>
+  import("./components/SettingsView").then((m) => ({ default: m.SettingsView }))
+);
+const VocabularyView = lazy(() =>
+  import("./components/VocabularyView").then((m) => ({ default: m.VocabularyView }))
+);
 
 type TabId =
   | "dictate"
@@ -58,7 +73,11 @@ export function App() {
   }, []);
 
   if (hash === "#/pill") {
-    return <PillOverlay />;
+    return (
+      <Suspense fallback={null}>
+        <PillOverlay />
+      </Suspense>
+    );
   }
 
   return <MainStudio />;
@@ -605,62 +624,64 @@ function MainStudio() {
           </>
         )}
 
-        {tab === "sessions" && settings && (
-          <SessionsView
-            settings={settings}
-            catalog={catalog}
-            inputDevices={devices}
-            outputDevices={outputDevices}
-            isMobile={isMobile}
-            onUpdateSettings={(p) => void updateSettings(p)}
-            onDownloadModel={(id) => void handleDownloadModel(id)}
-          />
-        )}
+        <Suspense fallback={<div className="empty-state">Cargando vista...</div>}>
+          {tab === "sessions" && settings && (
+            <SessionsView
+              settings={settings}
+              catalog={catalog}
+              inputDevices={devices}
+              outputDevices={outputDevices}
+              isMobile={isMobile}
+              onUpdateSettings={(p) => void updateSettings(p)}
+              onDownloadModel={(id) => void handleDownloadModel(id)}
+            />
+          )}
 
-        {tab === "history" && (
-          <HistoryView
-            history={history}
-            stats={stats}
-            isMobile={isMobile}
-            onDelete={async (id) => {
-              await api.deleteHistoryItem(id);
-              await refreshHistoryAndStats();
-            }}
-            onClearAll={async () => {
-              await api.clearHistory();
-              await refreshHistoryAndStats();
-            }}
-          />
-        )}
+          {tab === "history" && (
+            <HistoryView
+              history={history}
+              stats={stats}
+              isMobile={isMobile}
+              onDelete={async (id) => {
+                await api.deleteHistoryItem(id);
+                await refreshHistoryAndStats();
+              }}
+              onClearAll={async () => {
+                await api.clearHistory();
+                await refreshHistoryAndStats();
+              }}
+            />
+          )}
 
-        {tab === "vocabulary" && (
-          <VocabularyView vocabulary={vocabulary} onSave={handleSaveVocabulary} />
-        )}
+          {tab === "vocabulary" && (
+            <VocabularyView vocabulary={vocabulary} onSave={handleSaveVocabulary} />
+          )}
 
-        {tab === "pipeline" && settings && (
-          <PipelineView settings={settings} onUpdate={updateSettings} />
-        )}
+          {tab === "pipeline" && settings && (
+            <PipelineView settings={settings} onUpdate={updateSettings} />
+          )}
 
-        {tab === "models" && settings && (
-          <ModelsView
-            catalog={catalog}
-            settings={settings}
-            downloads={downloads}
-            onDownload={handleDownloadModel}
-            onDelete={handleDeleteModel}
-            onSelectLanguage={(code) => void updateSettings({ language: code })}
-          />
-        )}
+          {tab === "models" && settings && (
+            <ModelsView
+              catalog={catalog}
+              settings={settings}
+              downloads={downloads}
+              onDownload={handleDownloadModel}
+              onDelete={handleDeleteModel}
+              onSelectLanguage={(code) => void updateSettings({ language: code })}
+            />
+          )}
 
-        {tab === "settings" && settings && (
-          <SettingsView
-            settings={settings}
-            devices={devices}
-            outputDevices={outputDevices}
-            platform={platform}
-            onUpdate={updateSettings}
-          />
-        )}
+          {tab === "settings" && settings && (
+            <SettingsView
+              settings={settings}
+              devices={devices}
+              outputDevices={outputDevices}
+              platform={platform}
+              onUpdate={updateSettings}
+            />
+          )}
+        </Suspense>
       </main>
 
       {/* Android / Mobile Floating Voice Pill */}

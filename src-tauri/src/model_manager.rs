@@ -163,8 +163,17 @@ async fn download_single_file(
     id: &str,
     file: &str,
 ) -> Result<PathBuf, String> {
+    use crate::security::{
+        MAX_DECOMPRESSED_MODEL_BYTES, MAX_MODEL_DOWNLOAD_BYTES, safe_join_under,
+        validate_model_url,
+    };
+
+    let target_path = safe_join_under(models_dir, file)?;
+    let tmp_path = safe_join_under(models_dir, &format!("{file}.part"))?;
+
     let client = reqwest::Client::builder()
-        .user_agent("TinyFlow/0.1 (TinyASR Desktop)")
+        .user_agent("TinyFlow/0.2 (TinyASR Desktop)")
+        .timeout(std::time::Duration::from_secs(300))
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
 
@@ -172,12 +181,22 @@ async fn download_single_file(
     let mut last_err = String::from("No download URLs available");
 
     for url in urls {
+        if let Err(e) = validate_model_url(&url) {
+            last_err = e;
+            continue;
+        }
         emit_progress(app, id, file, 0, None, "downloading", None);
         match client.get(&url).send().await {
             Ok(resp) if resp.status().is_success() => {
                 let total = resp.content_length();
+                if let Some(len) = total
+                    && len > MAX_MODEL_DOWNLOAD_BYTES {
+                        last_err = format!("Modelo excede límite seguro ({len} bytes)");
+                        continue;
+                    }
                 let mut stream = resp.bytes_stream();
-                let mut compressed = Vec::with_capacity(total.unwrap_or(4 * 1024 * 1024) as usize);
+                let mut compressed =
+                    Vec::with_capacity(total.unwrap_or(4 * 1024 * 1024).min(64 * 1024 * 1024) as usize);
                 let mut downloaded = 0u64;
                 let mut last_emit = 0u64;
 
@@ -186,6 +205,10 @@ async fn download_single_file(
                     match chunk {
                         Ok(bytes) => {
                             downloaded += bytes.len() as u64;
+                            if downloaded > MAX_MODEL_DOWNLOAD_BYTES {
+                                stream_err = Some("Descarga abortada: tamaño excede el límite seguro".to_string());
+                                break;
+                            }
                             compressed.extend_from_slice(&bytes);
                             if downloaded - last_emit >= 131_072 {
                                 last_emit = downloaded;
@@ -206,17 +229,18 @@ async fn download_single_file(
 
                 emit_progress(app, id, file, downloaded, total, "extracting", None);
 
-                let target_path = models_dir.join(file);
-                let tmp_path = models_dir.join(format!("{file}.part"));
-
-                // Decompress gzip if gzip magic header (0x1f, 0x8b) is present
+                // Decompress gzip safely with bounded read to prevent gzip bombs
                 let uncompressed = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
                     if compressed.len() >= 2 && compressed[0] == 0x1f && compressed[1] == 0x8b {
-                        let mut decoder = GzDecoder::new(&compressed[..]);
-                        let mut out = Vec::with_capacity(compressed.len() * 2);
-                        decoder
+                        let decoder = GzDecoder::new(&compressed[..]);
+                        let mut limited = decoder.take(MAX_DECOMPRESSED_MODEL_BYTES + 1);
+                        let mut out = Vec::with_capacity(compressed.len().saturating_mul(2));
+                        limited
                             .read_to_end(&mut out)
                             .map_err(|e| format!("Failed to gunzip model: {e}"))?;
+                        if (out.len() as u64) > MAX_DECOMPRESSED_MODEL_BYTES {
+                            return Err("Archivo comprimido excede el límite seguro tras descomprimir".to_string());
+                        }
                         Ok(out)
                     } else {
                         Ok(compressed)
@@ -249,9 +273,10 @@ async fn download_single_file(
 
 pub fn delete_model(models_dir: &Path, id: &str) -> Result<(), String> {
     let file = resolve_model_file_for_id(id)?;
-    let path = models_dir.join(&file);
+    let path = crate::security::safe_join_under(models_dir, &file)?;
     if path.exists() {
-        fs::remove_file(&path).map_err(|e| format!("No se pudo eliminar {}: {e}", path.display()))?;
+        fs::remove_file(&path)
+            .map_err(|e| format!("No se pudo eliminar {}: {e}", path.display()))?;
     }
     Ok(())
 }

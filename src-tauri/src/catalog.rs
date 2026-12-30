@@ -16,13 +16,6 @@ pub struct CoreModelSpec {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct LanguageInfo {
-    pub code: &'static str,
-    pub name: &'static str,
-    pub native_name: &'static str,
-}
-
-#[derive(Debug, Clone, Serialize)]
 pub struct ModelPackSpec {
     pub id: &'static str,
     pub file: &'static str,
@@ -506,3 +499,62 @@ pub fn download_urls_for_file(file: &str) -> Vec<String> {
         format!("{GH_MODELS_BASE}/{gz}"),
     ]
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn catalog_packs_have_unique_ids_files_and_valid_download_urls() {
+        let mut ids = HashSet::new();
+        let mut files = HashSet::new();
+
+        for pack in MODEL_PACKS {
+            assert!(ids.insert(pack.id), "Duplicate pack id: {}", pack.id);
+            assert!(files.insert(pack.file), "Duplicate pack file: {}", pack.file);
+            assert!(!pack.langs.is_empty(), "Pack {} has no languages", pack.id);
+            for url in download_urls_for_file(pack.file) {
+                assert!(
+                    crate::security::validate_model_url(&url).is_ok(),
+                    "Pack {} URL rejected by security allowlist: {url}",
+                    pack.id
+                );
+            }
+        }
+
+        for extra in CORE_MODELS {
+            assert!(ids.insert(extra.id), "Duplicate extra id: {}", extra.id);
+            assert!(files.insert(extra.file), "Duplicate extra file: {}", extra.file);
+            for url in download_urls_for_file(extra.file) {
+                assert!(
+                    crate::security::validate_model_url(&url).is_ok(),
+                    "Extra {} URL rejected by security allowlist: {url}",
+                    extra.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_language_has_label_and_resolves_to_pack() {
+        let mut all_langs = HashSet::new();
+        for pack in MODEL_PACKS {
+            for &lang in pack.langs {
+                all_langs.insert(lang);
+                assert_ne!(language_display_name(lang), "Unknown", "Missing label for {lang}");
+                let resolved = find_pack_for_language(lang).expect("pack must resolve");
+                assert!(resolved.langs.contains(&lang));
+            }
+        }
+        assert!(all_langs.len() >= 70, "Expected 70+ languages, got {}", all_langs.len());
+
+        // Base-tag fallback resolution
+        assert_eq!(find_pack_for_language("zh").unwrap().id, "zh");
+        assert_eq!(find_pack_for_language("uz").unwrap().id, "uz");
+        assert_eq!(find_pack_for_language("no").unwrap().id, "nl-sv-no-da-is-af");
+        assert_eq!(find_pack_for_language("ES").unwrap().id, "en-es-it-pt");
+        assert!(find_pack_by_id("en-es-it-pt.tzf").is_some());
+    }
+}
+

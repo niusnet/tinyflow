@@ -163,6 +163,39 @@ pub fn apply_dictionary_replacements(text: &str, vocab: &VocabularyData) -> (Str
     (out, changed)
 }
 
+fn compile_regexes(pats: &[&str]) -> Vec<Regex> {
+    pats.iter().filter_map(|p| Regex::new(p).ok()).collect()
+}
+
+fn filler_regexes(base: &str) -> &'static [Regex] {
+    use std::sync::OnceLock;
+    static ES: OnceLock<Vec<Regex>> = OnceLock::new();
+    static EN: OnceLock<Vec<Regex>> = OnceLock::new();
+    static FR: OnceLock<Vec<Regex>> = OnceLock::new();
+    static DE: OnceLock<Vec<Regex>> = OnceLock::new();
+    static PT: OnceLock<Vec<Regex>> = OnceLock::new();
+    static OTHER: OnceLock<Vec<Regex>> = OnceLock::new();
+
+    match base {
+        "es" => ES.get_or_init(|| {
+            compile_regexes(&[
+                r"(?i)(^|[\s,;¿¡])(?:eh+|em+|emm+|este\.\.\.|mmm+|amm+|uh+|um+)([,.\s;!?]|$)",
+                r"(?i)(^|,\s*)(?:o sea|pues nada|bueno,?\s+eh),?(\s+|$)",
+            ])
+        }),
+        "en" => EN.get_or_init(|| {
+            compile_regexes(&[
+                r"(?i)(^|[\s,;])(?:um+|uh+|uhm+|er+|erm+|hmm+)([,.\s;!?]|$)",
+                r"(?i)(^|,\s*)(?:you know|i mean),?(\s+|$)",
+            ])
+        }),
+        "fr" => FR.get_or_init(|| compile_regexes(&[r"(?i)(^|[\s,;])(?:euh+|hum+|ben)([,.\s;!?]|$)"])),
+        "de" => DE.get_or_init(|| compile_regexes(&[r"(?i)(^|[\s,;])(?:äh+|ähm+|hm+)([,.\s;!?]|$)"])),
+        "pt" => PT.get_or_init(|| compile_regexes(&[r"(?i)(^|[\s,;])(?:éh+|hm+|tipo assim)([,.\s;!?]|$)"])),
+        _ => OTHER.get_or_init(|| compile_regexes(&[r"(?i)(^|[\s,;])(?:um+|uh+|eh+|em+|hmm+)([,.\s;!?]|$)"])),
+    }
+}
+
 pub fn remove_filler_words(text: &str, language: &str) -> String {
     let base = language
         .split(['-', '_'])
@@ -170,38 +203,23 @@ pub fn remove_filler_words(text: &str, language: &str) -> String {
         .unwrap_or("es")
         .to_lowercase();
 
-    let patterns: &[&str] = match base.as_str() {
-        "es" => &[
-            r"(?i)(^|[\s,;¿¡])(?:eh+|em+|emm+|este\.\.\.|mmm+|amm+|uh+|um+)([,.\s;!?]|$)",
-            r"(?i)(?:^|,\s*)(?:o sea|pues nada|bueno,?\s+eh),?\s+",
-        ],
-        "en" => &[
-            r"(?i)(^|[\s,;])(?:um+|uh+|uhm+|er+|erm+|hmm+)([,.\s;!?]|$)",
-            r"(?i)(?:^|,\s*)(?:you know|i mean),?\s+",
-        ],
-        "fr" => &[r"(?i)(^|[\s,;])(?:euh+|hum+|ben)([,.\s;!?]|$)"],
-        "de" => &[r"(?i)(^|[\s,;])(?:äh+|ähm+|hm+)([,.\s;!?]|$)"],
-        "pt" => &[r"(?i)(^|[\s,;])(?:éh+|hm+|tipo assim)([,.\s;!?]|$)"],
-        _ => &[r"(?i)(^|[\s,;])(?:um+|uh+|eh+|em+|hmm+)([,.\s;!?]|$)"],
-    };
-
     let mut out = text.to_string();
-    for pat in patterns {
-        if let Ok(re) = Regex::new(pat) {
-            out = re
-                .replace_all(&out, |caps: &regex::Captures| {
-                    let lead = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-                    let trail = caps.get(2).map(|m| m.as_str()).unwrap_or("");
-                    if trail.starts_with(['.', '!', '?']) {
-                        trail.to_string()
-                    } else if !lead.is_empty() && !trail.is_empty() {
-                        " ".to_string()
-                    } else {
-                        String::new()
-                    }
-                })
-                .into_owned();
-        }
+    for re in filler_regexes(&base) {
+        out = re
+            .replace_all(&out, |caps: &regex::Captures| {
+                let lead = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+                let trail = caps.get(2).map(|m| m.as_str()).unwrap_or("");
+                if lead.starts_with(',') && !trail.is_empty() {
+                    ", ".to_string()
+                } else if trail.starts_with(['.', '!', '?']) {
+                    trail.to_string()
+                } else if !lead.is_empty() && !trail.is_empty() {
+                    " ".to_string()
+                } else {
+                    String::new()
+                }
+            })
+            .into_owned();
     }
     out
 }
@@ -211,15 +229,16 @@ pub fn remove_filler_words(text: &str, language: &str) -> String {
 /// "Envíaselo a Juan, perdón, Sofía." -> "Envíaselo a Sofía."
 /// "Send it to John, wait no, Sarah." -> "Send it to Sarah."
 pub fn apply_self_corrections(text: &str) -> String {
-    let marker_re = match Regex::new(
-        r"(?i)[,;—–-]?\s+(?:perdón|digo|mejor dicho|no espera|wait no|scratch that|i mean|sorry no)[,;—–-]?\s+",
-    ) {
-        Ok(r) => r,
-        Err(_) => return text.to_string(),
-    };
+    use std::sync::OnceLock;
+    static MARKER_RE: OnceLock<Regex> = OnceLock::new();
+    let marker_re = MARKER_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)[,;—–-]?\s+(?:perdón|digo|mejor dicho|no espera|wait no|scratch that|i mean|sorry no)[,;—–-]?\s+",
+        )
+        .expect("valid static self-correction regex")
+    });
 
     let mut current = text.to_string();
-    // Resolve up to 5 self-corrections in a single utterance
     for _ in 0..5 {
         let Some(m) = marker_re.find(&current) else {
             break;
@@ -239,8 +258,6 @@ pub fn apply_self_corrections(text: &str) -> String {
             .trim_matches(|c: char| !c.is_alphanumeric())
             .to_lowercase();
 
-        // If the correction repeats an anchor word (article/preposition like "el", "a", "to")
-        // within the last 4 words, trim from that anchor; otherwise replace just the last word.
         let search_start = before_words.len().saturating_sub(4);
         let cut_idx = before_words[search_start..]
             .iter()
@@ -276,13 +293,11 @@ pub fn collapse_immediate_repetitions(text: &str) -> String {
             .collect();
         if !norm.is_empty() && prev_norm.as_deref() == Some(norm.as_str()) {
             // Keep punctuation if the second occurrence carried trailing punctuation
-            if let Some(last) = result.last_mut() {
-                if let Some(punct) = token.chars().last().filter(|c| matches!(c, '.' | ',' | '?' | '!' | ';' | ':')) {
-                    if !last.ends_with(punct) {
+            if let Some(last) = result.last_mut()
+                && let Some(punct) = token.chars().last().filter(|c| matches!(c, '.' | ',' | '?' | '!' | ';' | ':'))
+                    && !last.ends_with(punct) {
                         last.push(punct);
                     }
-                }
-            }
             continue;
         }
         prev_norm = if norm.is_empty() { None } else { Some(norm) };
@@ -330,10 +345,10 @@ pub fn normalize_spacing_and_casing(text: &str) -> String {
 }
 
 fn capitalize_first(s: &str) -> String {
-    let mut chars = s.chars();
+    let chars = s.chars();
     let mut out = String::with_capacity(s.len());
     let mut done = false;
-    while let Some(c) = chars.next() {
+    for c in chars {
         if !done && c.is_alphabetic() {
             for up in c.to_uppercase() {
                 out.push(up);
@@ -351,6 +366,15 @@ pub async fn refine_with_llm(
     language: &str,
     config: &LlmConfig,
 ) -> Result<String, String> {
+    if config.provider == LlmProvider::None {
+        return Ok(text.to_string());
+    }
+
+    let safe_endpoint = crate::security::validate_external_endpoint(
+        &config.endpoint,
+        !config.api_key.trim().is_empty(),
+    )?;
+
     let client = reqwest::Client::builder()
         .timeout(Duration::from_millis(config.timeout_ms.clamp(1500, 30_000)))
         .build()
@@ -363,7 +387,7 @@ pub async fn refine_with_llm(
     match config.provider {
         LlmProvider::None => Ok(text.to_string()),
         LlmProvider::Ollama => {
-            let url = format!("{}/api/chat", config.endpoint.trim_end_matches('/'));
+            let url = format!("{}/api/chat", safe_endpoint.trim_end_matches('/'));
             let body = serde_json::json!({
                 "model": config.model,
                 "stream": false,
@@ -392,7 +416,7 @@ pub async fn refine_with_llm(
                 .ok_or_else(|| "Empty Ollama message content".to_string())
         }
         LlmProvider::OpenAiCompatible => {
-            let base = config.endpoint.trim_end_matches('/');
+            let base = safe_endpoint.trim_end_matches('/');
             let url = if base.ends_with("/chat/completions") {
                 base.to_string()
             } else {
@@ -477,9 +501,11 @@ mod tests {
 
     #[tokio::test]
     async fn direct_mode_preserves_tinyasr_text_when_snippets_disabled() {
-        let mut settings = Settings::default();
-        settings.pipeline_mode = PipelineMode::Direct;
-        settings.apply_snippets_in_direct = false;
+        let settings = Settings {
+            pipeline_mode: PipelineMode::Direct,
+            apply_snippets_in_direct: false,
+            ..Settings::default()
+        };
 
         let out = process_transcript("Eh, hola mundo.", "es", &settings, &VocabularyData::default()).await;
         assert_eq!(out.final_text, "Eh, hola mundo.");
@@ -492,4 +518,47 @@ mod tests {
         ));
         assert_eq!(cleaned, "Nos vemos el jueves.");
     }
+
+    #[test]
+    fn removes_fillers_across_multiple_languages_and_keeps_punctuation() {
+        let en = normalize_spacing_and_casing(&collapse_immediate_repetitions(&remove_filler_words(
+            "um hello hello, you know, we shipped it.",
+            "en",
+        )));
+        assert_eq!(en, "Hello, we shipped it.");
+
+        let fr = normalize_spacing_and_casing(&remove_filler_words(
+            "euh bonjour ben voilà",
+            "fr",
+        ));
+        assert_eq!(fr, "Bonjour voilà");
+    }
+
+    #[test]
+    fn normalizes_multiline_spacing_without_losing_paragraphs() {
+        let out = normalize_spacing_and_casing("  hola   mundo . \n\n  segunda   linea ! ");
+        assert_eq!(out, "Hola mundo.\n\nSegunda linea!");
+    }
+
+    #[tokio::test]
+    async fn llm_refiner_blocks_ssrf_and_plaintext_remote_api_keys() {
+        let ssrf_cfg = crate::storage::LlmConfig {
+            provider: LlmProvider::OpenAiCompatible,
+            endpoint: "http://169.254.169.254/latest/meta-data".into(),
+            model: "gpt-4o-mini".into(),
+            api_key: "sk-test".into(),
+            ..Default::default()
+        };
+        assert!(refine_with_llm("hola", "es", &ssrf_cfg).await.is_err());
+
+        let http_remote_cfg = crate::storage::LlmConfig {
+            provider: LlmProvider::OpenAiCompatible,
+            endpoint: "http://api.openai.com/v1".into(),
+            model: "gpt-4o-mini".into(),
+            api_key: "sk-secret".into(),
+            ..Default::default()
+        };
+        assert!(refine_with_llm("hola", "es", &http_remote_cfg).await.is_err());
+    }
 }
+

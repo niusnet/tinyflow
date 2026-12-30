@@ -7,6 +7,7 @@ pub mod hotkey;
 pub mod injector;
 pub mod model_manager;
 pub mod pipeline;
+pub mod security;
 pub mod sessions;
 pub mod storage;
 
@@ -135,20 +136,18 @@ impl AppState {
 }
 
 fn emit_status(app: &AppHandle, status: DictationStatusEvent) {
-    if let Some(state) = app.try_state::<AppState>() {
-        if let Ok(mut cur) = state.current_status.lock() {
+    if let Some(state) = app.try_state::<AppState>()
+        && let Ok(mut cur) = state.current_status.lock() {
             *cur = status.clone();
         }
-    }
     let _ = app.emit("dictation-status", status);
 }
 
 fn emit_meeting_status(app: &AppHandle, status: MeetingStatusEvent) {
-    if let Some(state) = app.try_state::<AppState>() {
-        if let Ok(mut cur) = state.meeting_status.lock() {
+    if let Some(state) = app.try_state::<AppState>()
+        && let Ok(mut cur) = state.meeting_status.lock() {
             *cur = status.clone();
         }
-    }
     let _ = app.emit("meeting-status", status);
 }
 
@@ -190,11 +189,10 @@ fn hide_pill_delayed(app: AppHandle, delay_ms: u64) {
             .and_then(|s| s.current_status.lock().ok().map(|st| st.state.clone()))
             .map(|st| st == "done" || st == "idle" || st == "error")
             .unwrap_or(true);
-        if still_idle_or_done {
-            if let Some(pill) = app.get_webview_window("pill") {
+        if still_idle_or_done
+            && let Some(pill) = app.get_webview_window("pill") {
                 let _ = pill.hide();
             }
-        }
     });
 }
 
@@ -254,12 +252,11 @@ fn begin_dictation_session(
         let app_for_level = app.clone();
         let last_emit = Arc::new(Mutex::new(std::time::Instant::now()));
         let cap = audio::start_capture(settings.microphone.as_deref(), pcm_tx.clone(), move |ev| {
-            if let Ok(mut t) = last_emit.lock() {
-                if t.elapsed().as_millis() >= 38 {
+            if let Ok(mut t) = last_emit.lock()
+                && t.elapsed().as_millis() >= 38 {
                     *t = std::time::Instant::now();
                     let _ = app_for_level.emit("audio-level", ev);
                 }
-            }
         })?;
         Some(cap)
     } else {
@@ -391,15 +388,14 @@ fn begin_dictation_session(
                         llm_used: processed.llm_used,
                     };
 
-                    if let Some(st) = app_done.try_state::<AppState>() {
-                        if let Ok(mut hist) = st.history.lock() {
+                    if let Some(st) = app_done.try_state::<AppState>()
+                        && let Ok(mut hist) = st.history.lock() {
                             hist.insert(0, item.clone());
                             if hist.len() > 500 {
                                 hist.truncate(500);
                             }
                             let _ = st.storage.save_history(&hist);
                         }
-                    }
 
                     let _ = app_done.emit("dictation-completed", &item);
                     emit_status(
@@ -468,11 +464,10 @@ fn finish_dictation_session(app: &AppHandle, cancel: bool) {
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    if cancel {
-        if let Ok(mut sm) = state.hotkey_sm.lock() {
+    if cancel
+        && let Ok(mut sm) = state.hotkey_sm.lock() {
             sm.reset();
         }
-    }
 }
 
 // ─────────────────────────────── Live Meeting / Session Engine ───────────────────────────────
@@ -531,8 +526,11 @@ fn begin_meeting_session(
             let mic_buf_bg = mic_buf.clone();
             std::thread::spawn(move || {
                 while let Ok(chunk) = mic_rx.recv() {
-                    if let Ok(mut b) = mic_buf_bg.lock() {
-                        b.extend_from_slice(&chunk);
+                    if let Ok(mut b) = mic_buf_bg.lock()
+                        && b.len() < security::MAX_MEETING_SAMPLES
+                    {
+                        let remaining = security::MAX_MEETING_SAMPLES - b.len();
+                        b.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
                     }
                 }
             });
@@ -542,12 +540,11 @@ fn begin_meeting_session(
                 settings.microphone.as_deref(),
                 mic_tx,
                 move |ev| {
-                    if let Ok(mut t) = last_emit.lock() {
-                        if t.elapsed().as_millis() >= 60 {
+                    if let Ok(mut t) = last_emit.lock()
+                        && t.elapsed().as_millis() >= 60 {
                             *t = std::time::Instant::now();
                             let _ = app_lvl.emit("meeting-audio-level", ev);
                         }
-                    }
                 },
             )?)
         } else {
@@ -560,8 +557,11 @@ fn begin_meeting_session(
             let sys_buf_bg = sys_buf.clone();
             std::thread::spawn(move || {
                 while let Ok(chunk) = sys_rx.recv() {
-                    if let Ok(mut b) = sys_buf_bg.lock() {
-                        b.extend_from_slice(&chunk);
+                    if let Ok(mut b) = sys_buf_bg.lock()
+                        && b.len() < security::MAX_MEETING_SAMPLES
+                    {
+                        let remaining = security::MAX_MEETING_SAMPLES - b.len();
+                        b.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
                     }
                 }
             });
@@ -572,14 +572,12 @@ fn begin_meeting_session(
                 settings.system_audio_device.as_deref(),
                 sys_tx,
                 move |ev| {
-                    if emit_sys_lvl {
-                        if let Ok(mut t) = last_emit_sys.lock() {
-                            if t.elapsed().as_millis() >= 60 {
+                    if emit_sys_lvl
+                        && let Ok(mut t) = last_emit_sys.lock()
+                            && t.elapsed().as_millis() >= 60 {
                                 *t = std::time::Instant::now();
                                 let _ = app_lvl_sys.emit("meeting-audio-level", ev);
                             }
-                        }
-                    }
                 },
             )?
         } else {
@@ -992,11 +990,10 @@ fn push_pcm_chunk(
         .active
         .lock()
         .map_err(|_| "Active dictation lock error".to_string())?;
-    if let Some(active) = guard.as_ref() {
-        if let Some(tx) = active.pcm_tx.as_ref() {
+    if let Some(active) = guard.as_ref()
+        && let Some(tx) = active.pcm_tx.as_ref() {
             let _ = tx.send(pcm_16k);
         }
-    }
     Ok(())
 }
 
@@ -1055,10 +1052,12 @@ fn push_meeting_pcm_chunk(
         .active_meeting
         .lock()
         .map_err(|_| "Active meeting lock error".to_string())?;
-    if let Some(meeting) = guard.as_ref() {
-        if let Ok(mut buf) = meeting.mic_buf.lock() {
-            buf.extend_from_slice(&pcm_16k);
-        }
+    if let Some(meeting) = guard.as_ref()
+        && let Ok(mut buf) = meeting.mic_buf.lock()
+        && buf.len() < security::MAX_MEETING_SAMPLES
+    {
+        let remaining = security::MAX_MEETING_SAMPLES - buf.len();
+        buf.extend_from_slice(&pcm_16k[..pcm_16k.len().min(remaining)]);
     }
     Ok(())
 }
@@ -1104,6 +1103,8 @@ async fn transcribe_audio_file(
     let runtime = state.runtime.clone();
     let models_dir = state.storage.models_dir();
     let transcripts_dir = state.storage.transcripts_dir();
+
+    security::validate_audio_upload_base64(&audio_base64)?;
 
     let raw_bytes = base64::engine::general_purpose::STANDARD
         .decode(audio_base64.trim())

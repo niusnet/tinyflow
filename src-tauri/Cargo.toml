@@ -1,6 +1,6 @@
 [package]
 name = "tinyflow"
-version = "0.2.0"
+version = "0.2.1"
 description = "Local-first voice dictation & meeting transcription powered by TinyASR — inspired by Wispr Flow & Hex (Windows 11, Android, macOS & Linux)"
 authors = ["TinyFlow"]
 license = "Apache-2.0"
@@ -18,17 +18,16 @@ tinyasr = { path = "../crates/tinyasr" }
 tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "fs"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
-futures-util = "0.3"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 flate2 = "1"
-chrono = { version = "0.4", features = ["serde"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 uuid = { version = "1", features = ["v4"] }
-regex = "1"
+regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-case", "unicode-perl", "unicode-gencat"] }
 dirs = "5"
 log = "0.4"
-env_logger = "0.11"
-thiserror = "2"
+env_logger = { version = "0.11", default-features = false }
 base64 = "0.22"
 symphonia = { version = "0.5", default-features = false, features = ["mp3", "wav", "flac", "ogg", "vorbis", "isomp4", "aac", "pcm", "adpcm"] }
 tract-onnx = "0.21"
@@ -39,3 +38,22 @@ tauri-plugin-global-shortcut = "2"
 cpal = "0.15"
 arboard = "3"
 enigo = "0.3"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+# High-level binary size & inference speed profile:
+# - Strips symbols, thin-LTO, single codegen unit, panic=abort, opt-level="s" shrinks Desktop & Android binaries ~40-50%
+# - Keeps TinyASR and tract-linalg matrix/SIMD kernels at maximum -O3 speed!
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
+
+[profile.release.package.tinyasr]
+opt-level = 3
+
+[profile.release.package.tract-linalg]
+opt-level = 3

@@ -82,12 +82,12 @@ pub fn transcribe_pcm_with_tinyasr(
     let mut all_words = Vec::new();
     for chunk in pcm_16k.chunks(16_000) {
         tx.push(chunk);
-        while let Some(piece) = tx.next() {
+        for piece in tx.by_ref() {
             all_words.extend(piece);
         }
     }
     tx.finish();
-    while let Some(piece) = tx.next() {
+    for piece in tx {
         all_words.extend(piece);
     }
 
@@ -159,6 +159,7 @@ fn resolve_models_for_pcm(
 /// Builds a complete speaker-attributed `SessionRecord` from either:
 /// - a single uploaded audio file (`mic_pcm` = file audio, `system_pcm` = None)
 /// - a live meeting with optional dual-channel loopback (`mic_pcm` = You, `system_pcm` = Call audio)
+#[allow(clippy::too_many_arguments)]
 pub async fn build_session_record(
     runtime: Arc<Mutex<TinyAsrRuntime>>,
     models_dir: &Path,
@@ -543,15 +544,10 @@ pub fn export_session_to_disk(
         _ => ("md", format_session_markdown(session)),
     };
 
-    let safe_title: String = session
-        .title
-        .chars()
-        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
-        .take(48)
-        .collect();
+    let safe_title = crate::security::sanitize_filename(&session.title, "sesion");
     let stamp = session.created_at.format("%Y%m%d_%H%M%S");
     let filename = format!("{safe_title}_{stamp}.{ext}");
-    let full_path = transcripts_dir.join(filename);
+    let full_path = crate::security::safe_join_under(transcripts_dir, &filename)?;
 
     fs::write(&full_path, &content)
         .map_err(|e| format!("Error guardando archivo {}: {e}", full_path.display()))?;
@@ -614,5 +610,78 @@ mod tests {
         let srt = format_session_srt(&session);
         assert!(srt.contains("00:00:01,000 --> 00:00:04,500"));
         assert!(srt.contains("Carlos: Quedó lista para Windows 11 y Android."));
+
+        let txt = format_session_txt(&session);
+        assert!(txt.contains("[00:00:01] Tú: Revisemos la nueva versión."));
+    }
+
+    #[test]
+    fn export_to_disk_sanitizes_reserved_and_traversal_titles() {
+        let dir = std::env::temp_dir().join(format!("tinyflow_exp_{}", Uuid::new_v4()));
+        let session = SessionRecord {
+            id: "s2".into(),
+            title: "../CON".into(),
+            created_at: Utc::now(),
+            source: "audio_file".into(),
+            file_name: Some("call.mp3".into()),
+            language: "es".into(),
+            model_file: "en-es-it-pt.tzf".into(),
+            duration_ms: 5_000,
+            diarization_mode: DiarizationMode::NeuralLocal,
+            diarization_note: None,
+            speakers: vec![],
+            segments: vec![],
+            word_count: 0,
+        };
+
+        let exported = export_session_to_disk(&dir, &session, "json").unwrap();
+        let exported_path = std::path::PathBuf::from(&exported.path);
+        assert!(exported_path.starts_with(&dir));
+        assert!(exported_path.is_file());
+        assert_eq!(exported.format, "json");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn merges_adjacent_segments_from_same_speaker_and_detects_signal() {
+        assert!(!has_signal(&[]));
+        assert!(!has_signal(&[0.0; 160]));
+        assert!(has_signal(&[0.2; 160]));
+
+        let segs = vec![
+            SpeakerSegment {
+                id: "1".into(),
+                speaker_id: "you".into(),
+                speaker_name: "Tú".into(),
+                start_sec: 0.0,
+                end_sec: 1.0,
+                text: "Hola.".into(),
+                channel: "mic".into(),
+            },
+            SpeakerSegment {
+                id: "2".into(),
+                speaker_id: "you".into(),
+                speaker_name: "Tú".into(),
+                start_sec: 1.5,
+                end_sec: 2.5,
+                text: "¿Todo bien?".into(),
+                channel: "mic".into(),
+            },
+            SpeakerSegment {
+                id: "3".into(),
+                speaker_id: "spk_1".into(),
+                speaker_name: "Hablante 1".into(),
+                start_sec: 2.8,
+                end_sec: 3.5,
+                text: "Sí, genial.".into(),
+                channel: "system".into(),
+            },
+        ];
+        let merged = merge_adjacent_same_speaker(segs);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].text, "Hola. ¿Todo bien?");
+        assert_eq!(merged[0].end_sec, 2.5);
     }
 }
+

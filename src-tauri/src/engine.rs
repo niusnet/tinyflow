@@ -94,20 +94,18 @@ impl TinyAsrRuntime {
 
         if self.use_tinypar {
             let para_path = self.models_dir.join("tinypar.tpar");
-            if para_path.is_file() {
-                if let Err(e) = models.set_para_file(Some(&para_path)) {
+            if para_path.is_file()
+                && let Err(e) = models.set_para_file(Some(&para_path)) {
                     log::warn!("TinyPar ignored ({e})");
                 }
-            }
         }
 
         let arc = Arc::new(models);
         // Keep up to 3 warm models in RAM (~120 MiB each) for snappy multilingual switching
-        if self.loaded_asr.len() >= 3 {
-            if let Some(first_key) = self.loaded_asr.keys().next().cloned() {
+        if self.loaded_asr.len() >= 3
+            && let Some(first_key) = self.loaded_asr.keys().next().cloned() {
                 self.loaded_asr.remove(&first_key);
             }
-        }
         self.loaded_asr.insert(model_file.to_string(), arc.clone());
         Ok(arc)
     }
@@ -123,11 +121,10 @@ impl TinyAsrRuntime {
         let mut lid = tinyasr::lid::Model::from_file(&lid_path)
             .map_err(|e| format!("Error cargando TinyLID: {e}"))?;
         let vad_path = self.models_dir.join("silero_vad.onnx");
-        if vad_path.is_file() {
-            if let Ok(vad_bytes) = std::fs::read(&vad_path) {
+        if vad_path.is_file()
+            && let Ok(vad_bytes) = std::fs::read(&vad_path) {
                 let _ = lid.set_vad(&vad_bytes);
             }
-        }
         lid.set_threads(self.threads.min(4));
         let arc = Arc::new(lid);
         self.loaded_lid = Some(arc.clone());
@@ -456,4 +453,26 @@ mod tests {
         ];
         assert_eq!(format_words(&words), "Hola, mundo.\n\nSiguiente párrafo.");
     }
+
+    #[test]
+    fn formats_joined_cjk_words_and_joins_partial_segments() {
+        let words = vec![
+            tinyasr::Word { text: "你".into(), start: 0.0, end: 0.2, join: false },
+            tinyasr::Word { text: "好".into(), start: 0.2, end: 0.4, join: true },
+            tinyasr::Word { text: "".into(), start: 0.4, end: 0.4, join: false },
+            tinyasr::Word { text: "世界".into(), start: 0.4, end: 0.7, join: true },
+        ];
+        assert_eq!(format_words(&words), "你好世界");
+
+        assert_eq!(join_segments(&["Hola", " ", "mundo", ""]), "Hola mundo");
+        assert_eq!(join_segments(&["Linea 1\n", "Linea 2"]), "Linea 1 Linea 2");
+    }
+
+    #[test]
+    fn picks_preferred_or_first_installed_fallback_language() {
+        let pack = crate::catalog::find_pack_by_id("en-es-it-pt").unwrap();
+        assert_eq!(pick_fallback_lang(&[pack], "pt"), "pt");
+        assert_eq!(pick_fallback_lang(&[pack], "ja"), "es");
+    }
 }
+

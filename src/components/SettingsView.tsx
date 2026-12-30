@@ -114,7 +114,7 @@ export function SettingsView({
               >
                 {capturingTarget === "dictation" ? "Pulsa las teclas..." : settings.shortcut}
               </button>
-              <div className="lang-chips">
+              <div className="lang-chips" style={{ justifyContent: "flex-end" }}>
                 {SHORTCUT_PRESETS.map((preset) => (
                   <button
                     key={preset}
@@ -143,7 +143,7 @@ export function SettingsView({
                   ? "Pulsa las teclas..."
                   : settings.meeting_shortcut}
               </button>
-              <div className="lang-chips">
+              <div className="lang-chips" style={{ justifyContent: "flex-end" }}>
                 {MEETING_PRESETS.map((preset) => (
                   <button
                     key={preset}

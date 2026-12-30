@@ -77,11 +77,10 @@ pub fn inject_text(
                 let pasted_snapshot = text.to_string();
                 thread::spawn(move || {
                     thread::sleep(Duration::from_millis(delay));
-                    if let Ok(mut cb) = Clipboard::new() {
-                        if cb.get_text().ok().as_deref() == Some(pasted_snapshot.as_str()) {
+                    if let Ok(mut cb) = Clipboard::new()
+                        && cb.get_text().ok().as_deref() == Some(pasted_snapshot.as_str()) {
                             let _ = cb.set_text(prev_text);
                         }
-                    }
                 });
             }
             Ok(InjectionResult {
