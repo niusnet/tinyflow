@@ -546,9 +546,19 @@ function MainStudio() {
                   <div className="dictate-live-text">{latestText}</div>
                 ) : (
                   <div className="dictate-placeholder">
-                    Prueba dictar aquí ahora mismo, o cambia a cualquier otra app y usa{" "}
-                    <span className="kbd">{settings.shortcut}</span>. Para grabar una llamada o subir un
-                    audio con hablantes, usa la pestaña <strong>Sesiones</strong>.
+                    {isMobile ? (
+                      <>
+                        Toca <strong>Dictar prueba</strong> o el botón flotante de abajo para dictar
+                        offline. Para grabar una reunión o subir un audio con hablantes, usa la
+                        pestaña <strong>Sesiones</strong>.
+                      </>
+                    ) : (
+                      <>
+                        Prueba dictar aquí ahora mismo, o cambia a cualquier otra app y usa{" "}
+                        <span className="kbd">{settings.shortcut}</span>. Para grabar una llamada o
+                        subir un audio con hablantes, usa la pestaña <strong>Sesiones</strong>.
+                      </>
+                    )}
                   </div>
                 )}
 

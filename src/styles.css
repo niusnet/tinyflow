@@ -888,7 +888,8 @@ html.pill-mode #root {
   }
 
   .main-area {
-    padding: 18px 16px 144px;
+    padding: calc(18px + env(safe-area-inset-top, 0px)) 16px
+      calc(152px + env(safe-area-inset-bottom, 0px));
   }
 
   .stats-strip {
@@ -900,7 +901,7 @@ html.pill-mode #root {
     position: fixed;
     left: 0;
     right: 0;
-    bottom: 62px;
+    bottom: calc(64px + env(safe-area-inset-bottom, 0px));
     padding: 16px 14px 10px;
     background: linear-gradient(180deg, rgba(13, 14, 17, 0) 0%, var(--bg-app) 48%);
     z-index: 40;
@@ -930,10 +931,11 @@ html.pill-mode #root {
     left: 0;
     right: 0;
     bottom: 0;
-    height: 62px;
+    min-height: 64px;
+    height: auto;
     background: var(--bg-sidebar);
     border-top: 1px solid var(--border-subtle);
-    padding: 4px 2px env(safe-area-inset-bottom, 6px);
+    padding: 8px 4px calc(8px + env(safe-area-inset-bottom, 0px));
     z-index: 50;
   }
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Injects required Android permissions into Tauri's generated AndroidManifest.xml."""
+"""Patches Tauri's generated AndroidManifest.xml (permissions) and MainActivity.kt (Android 15+ safe insets)."""
 from pathlib import Path
+import re
 import sys
 
 manifest_path = Path(
@@ -28,3 +29,58 @@ if lines:
     print(f"Added {len(lines)} permission(s) to {manifest_path}")
 else:
     print(f"All permissions already present in {manifest_path}")
+
+# Patch generated MainActivity.kt so Android 15+ (SDK 35) edge-to-edge never overlaps
+# the top status bar, display cutout, IME keyboard, or bottom 3-button/gesture navigation bar.
+java_root = manifest_path.parent / "java"
+main_activities = list(java_root.rglob("MainActivity.kt")) if java_root.exists() else []
+
+for activity_path in main_activities:
+    src = activity_path.read_text(encoding="utf-8")
+    pkg_match = re.search(r"^\s*package\s+([\w.]+)", src, re.MULTILINE)
+    pkg = pkg_match.group(1) if pkg_match else "app.tinyflow.dictation"
+
+    patched = f"""package {pkg}
+
+import android.graphics.Color
+import android.os.Bundle
+import android.view.View
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+
+class MainActivity : TauriActivity() {{
+  override fun onCreate(savedInstanceState: Bundle?) {{
+    super.onCreate(savedInstanceState)
+
+    // Match TinyFlow's dark theme behind system bars & keep status/nav icons crisp light
+    val bgTop = Color.parseColor("#0D0E11")
+    val bgBottom = Color.parseColor("#101115")
+    window.decorView.setBackgroundColor(bgTop)
+    @Suppress("DEPRECATION")
+    window.statusBarColor = bgTop
+    @Suppress("DEPRECATION")
+    window.navigationBarColor = bgBottom
+
+    val controller = WindowCompat.getInsetsController(window, window.decorView)
+    controller.isAppearanceLightStatusBars = false
+    controller.isAppearanceLightNavigationBars = false
+
+    // Apply native Android WindowInsets (status bar, notch/cutout, keyboard, bottom nav bar)
+    // so the WebView never renders underneath Android system controls on Android 10-16.
+    val contentView = findViewById<View>(android.R.id.content)
+    ViewCompat.setOnApplyWindowInsetsListener(contentView) {{ view, windowInsets ->
+      val bars = windowInsets.getInsets(
+        WindowInsetsCompat.Type.systemBars()
+          or WindowInsetsCompat.Type.displayCutout()
+          or WindowInsetsCompat.Type.ime()
+      )
+      view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+      WindowInsetsCompat.CONSUMED
+    }}
+    ViewCompat.requestApplyInsets(contentView)
+  }}
+}}
+"""
+    activity_path.write_text(patched, encoding="utf-8")
+    print(f"Patched safe system-bar WindowInsets in {activity_path}")
