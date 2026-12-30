@@ -196,6 +196,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.prepare-release.outputs.tag_name }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
         run: |
           APK_RAW=$(find src-tauri/gen/android/app/build/outputs/apk -name "*.apk" | head -n 1)
           if [ -z "$APK_RAW" ]; then
@@ -204,13 +208,24 @@ jobs:
           fi
           echo "Found APK: $APK_RAW"
 
-          # Generate ephemeral signing key so the release APK installs directly on Android devices
-          keytool -genkeypair -v \
-            -keystore tinyflow-release.keystore \
-            -alias tinyflow \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -storepass tinyflow123 -keypass tinyflow123 \
-            -dname "CN=TinyFlow, OU=OpenSource, O=TinyFlow, L=DR, C=DO"
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASS" ]; then
+            echo "Using persistent repository signing keystore..."
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > tinyflow-release.keystore
+            KEY_ALIAS="${ANDROID_KEY_ALIAS:-tinyflow}"
+            STORE_PASS="$ANDROID_KEYSTORE_PASS"
+            KEY_PASS="${ANDROID_KEY_PASS:-$ANDROID_KEYSTORE_PASS}"
+          else
+            echo "No signing secret found; generating ephemeral keystore..."
+            KEY_ALIAS="tinyflow"
+            STORE_PASS="tinyflow123"
+            KEY_PASS="tinyflow123"
+            keytool -genkeypair -v \
+              -keystore tinyflow-release.keystore \
+              -alias "$KEY_ALIAS" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$STORE_PASS" -keypass "$KEY_PASS" \
+              -dname "CN=TinyFlow, OU=OpenSource, O=TinyFlow, L=DR, C=DO"
+          fi
 
           BUILD_TOOLS="${ANDROID_HOME}/build-tools/35.0.0"
           OUT_APK="TinyFlow-${TAG}-android-arm64.apk"
@@ -218,11 +233,12 @@ jobs:
           "${BUILD_TOOLS}/zipalign" -f -p 4 "$APK_RAW" "aligned.apk"
           "${BUILD_TOOLS}/apksigner" sign \
             --ks tinyflow-release.keystore \
-            --ks-key-alias tinyflow \
-            --ks-pass pass:tinyflow123 \
-            --key-pass pass:tinyflow123 \
+            --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass "pass:${STORE_PASS}" \
+            --key-pass "pass:${KEY_PASS}" \
             --out "$OUT_APK" \
             "aligned.apk"
 
+          rm -f tinyflow-release.keystore aligned.apk
           ls -lh "$OUT_APK"
           gh release upload "$TAG" "$OUT_APK" --repo "${{ github.repository }}" --clobber
