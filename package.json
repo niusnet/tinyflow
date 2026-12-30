@@ -1,7 +1,7 @@
 {
   "name": "tinyflow",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Local-first voice dictation powered by TinyASR — inspired by Wispr Flow & Hex",
   "type": "module",
   "scripts": {

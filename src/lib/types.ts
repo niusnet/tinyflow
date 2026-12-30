@@ -2,6 +2,8 @@ export type HotkeyMode = "smart" | "push_to_talk" | "toggle";
 export type PipelineMode = "direct" | "hybrid";
 export type PasteMode = "clipboard_paste" | "direct_type" | "clipboard_only";
 export type LlmProvider = "none" | "ollama" | "open_ai_compatible";
+export type DiarizationMode = "neural_local" | "lightweight_acoustic" | "external_api";
+export type DiarizationApiProvider = "deepgram" | "custom_endpoint";
 
 export interface PlatformInfo {
   os: string;
@@ -19,12 +21,21 @@ export interface LlmConfig {
   timeout_ms: number;
 }
 
+export interface DiarizationApiConfig {
+  provider: DiarizationApiProvider;
+  endpoint: string;
+  api_key: string;
+  timeout_ms: number;
+}
+
 export interface Settings {
   shortcut: string;
+  meeting_shortcut: string;
   hotkey_mode: HotkeyMode;
   language: string;
   fallback_language: string;
   microphone: string | null;
+  capture_system_audio: boolean;
   pipeline_mode: PipelineMode;
   remove_fillers: boolean;
   fix_repetitions: boolean;
@@ -34,12 +45,17 @@ export interface Settings {
   beam_size: number;
   threads: number;
   paste_mode: PasteMode;
+  auto_copy_transcript: boolean;
   restore_clipboard: boolean;
   restore_clipboard_delay_ms: number;
   show_pill: boolean;
   sound_cues: boolean;
   theme: "dark" | "light";
   llm: LlmConfig;
+  diarization_mode: DiarizationMode;
+  diarization_max_speakers: number;
+  diarization_threshold: number;
+  diarization_api: DiarizationApiConfig;
 }
 
 export interface DictionaryEntry {
@@ -73,6 +89,53 @@ export interface HistoryItem {
   wpm: number;
   pipeline_mode: PipelineMode;
   llm_used: boolean;
+}
+
+export interface SpeakerProfile {
+  id: string;
+  name: string;
+  color: string;
+}
+
+export interface SpeakerSegment {
+  id: string;
+  speaker_id: string;
+  speaker_name: string;
+  start_sec: number;
+  end_sec: number;
+  text: string;
+  channel: "mic" | "system" | "file" | string;
+}
+
+export interface SessionRecord {
+  id: string;
+  title: string;
+  created_at: string;
+  source: "live_meeting" | "audio_file" | string;
+  file_name: string | null;
+  language: string;
+  model_file: string;
+  duration_ms: number;
+  diarization_mode: DiarizationMode;
+  diarization_note: string | null;
+  speakers: SpeakerProfile[];
+  segments: SpeakerSegment[];
+  word_count: number;
+}
+
+export interface MeetingStatusEvent {
+  state: "idle" | "recording" | "processing" | "done" | "error";
+  title: string;
+  has_system_audio: boolean;
+  elapsed_ms: number;
+  message: string | null;
+  session_id: string | null;
+}
+
+export interface ExportedFileResult {
+  path: string;
+  format: string;
+  content: string;
 }
 
 export interface UsageStats {

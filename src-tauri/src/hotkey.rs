@@ -129,11 +129,13 @@ impl HotkeyStateMachine {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub fn register_shortcut(
+pub fn register_shortcuts(
     app: &tauri::AppHandle,
-    shortcut_str: &str,
+    dictation_shortcut_str: &str,
+    meeting_shortcut_str: &str,
     machine: Arc<Mutex<HotkeyStateMachine>>,
-    on_action: impl Fn(HotkeyAction) + Send + Sync + 'static,
+    on_dictation: impl Fn(HotkeyAction) + Send + Sync + 'static,
+    on_meeting_toggle: impl Fn() + Send + Sync + 'static,
 ) -> Result<(), String> {
     use tauri::Manager;
     use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
@@ -141,12 +143,12 @@ pub fn register_shortcut(
     let gs = app.global_shortcut();
     let _ = gs.unregister_all();
 
-    let shortcut: Shortcut = shortcut_str
+    let dictation_sc: Shortcut = dictation_shortcut_str
         .parse()
-        .map_err(|e| format!("Atajo inválido '{shortcut_str}': {e}"))?;
+        .map_err(|e| format!("Atajo de dictado inválido '{dictation_shortcut_str}': {e}"))?;
 
-    let callback = Arc::new(on_action);
-    gs.on_shortcut(shortcut, move |app_handle, _sc, event| {
+    let callback = Arc::new(on_dictation);
+    gs.on_shortcut(dictation_sc, move |app_handle, _sc, event| {
         let mode = app_handle
             .try_state::<crate::AppState>()
             .and_then(|s| s.settings.lock().ok().map(|cfg| cfg.hotkey_mode))
@@ -166,7 +168,21 @@ pub fn register_shortcut(
             callback(action);
         }
     })
-    .map_err(|e| format!("No se pudo registrar el atajo global '{shortcut_str}': {e}"))?;
+    .map_err(|e| format!("No se pudo registrar el atajo global '{dictation_shortcut_str}': {e}"))?;
+
+    let meeting_trimmed = meeting_shortcut_str.trim();
+    if !meeting_trimmed.is_empty() && !meeting_trimmed.eq_ignore_ascii_case(dictation_shortcut_str.trim()) {
+        if let Ok(meeting_sc) = meeting_trimmed.parse::<Shortcut>() {
+            let meeting_cb = Arc::new(on_meeting_toggle);
+            if let Err(err) = gs.on_shortcut(meeting_sc, move |_app, _sc, event| {
+                if event.state() == ShortcutState::Pressed {
+                    meeting_cb();
+                }
+            }) {
+                log::warn!("No se pudo registrar atajo de reuniones '{meeting_trimmed}': {err}");
+            }
+        }
+    }
 
     Ok(())
 }

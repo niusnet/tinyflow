@@ -11,12 +11,14 @@ import {
   Share2,
   Sliders,
   Square,
+  Users,
   X,
 } from "lucide-react";
 import { HistoryView } from "./components/HistoryView";
 import { ModelsView } from "./components/ModelsView";
 import { PillOverlay } from "./components/PillOverlay";
 import { PipelineView } from "./components/PipelineView";
+import { SessionsView } from "./components/SessionsView";
 import { SettingsView } from "./components/SettingsView";
 import { VocabularyView } from "./components/VocabularyView";
 import { api, isTauriRuntime, listenEvent } from "./lib/tauriBridge";
@@ -35,7 +37,14 @@ import type {
 } from "./lib/types";
 import { WebAudioStreamer } from "./lib/webAudioCapture";
 
-type TabId = "dictate" | "history" | "vocabulary" | "pipeline" | "models" | "settings";
+type TabId =
+  | "dictate"
+  | "sessions"
+  | "history"
+  | "vocabulary"
+  | "pipeline"
+  | "models"
+  | "settings";
 
 const DEFAULT_BARS = [0.12, 0.2, 0.3, 0.42, 0.52, 0.62, 0.52, 0.42, 0.3, 0.2, 0.16, 0.12];
 
@@ -223,11 +232,10 @@ function MainStudio() {
 
     try {
       if (isMobile && isTauriRuntime()) {
-        // Android uses WebAudio PCM streaming directly into Rust TinyASR
         await api.startPcmDictation(false);
         const streamer = new WebAudioStreamer();
         webStreamerRef.current = streamer;
-        await streamer.start();
+        await streamer.start("dictation");
       } else {
         await api.startDictation(false);
       }
@@ -274,10 +282,21 @@ function MainStudio() {
     await copyLatest();
   };
 
+  // Auto-copy on Android/Web when manual dictation completes and toggle is ON
+  useEffect(() => {
+    if (status.state === "done" && status.final_text && settings?.auto_copy_transcript) {
+      void api.copyText(status.final_text);
+      setCopiedLatest(true);
+      const t = window.setTimeout(() => setCopiedLatest(false), 1400);
+      return () => window.clearTimeout(t);
+    }
+  }, [status.state, status.final_text, settings?.auto_copy_transcript]);
+
   const installedPacksCount = catalog?.packs.filter((p) => p.installed).length ?? 0;
 
   const navItems: Array<{ id: TabId; label: string; icon: typeof Mic; badge?: string }> = [
     { id: "dictate", label: "Dictar", icon: Mic },
+    { id: "sessions", label: "Sesiones", icon: Users },
     {
       id: "history",
       label: "Historial",
@@ -302,7 +321,7 @@ function MainStudio() {
 
   return (
     <div className="app-shell">
-      {/* Desktop Sidebar (Hex-inspired calm navigation) */}
+      {/* Desktop Sidebar */}
       <aside className="sidebar">
         <div className="brand">
           <div className="brand-mark" aria-hidden="true">
@@ -337,14 +356,12 @@ function MainStudio() {
         <div className="sidebar-footer">
           <div className="hotkey-hint-card">
             <div className="hotkey-hint-row">
-              <span>Mantener</span>
-              <span className="kbd">{settings?.shortcut ?? "Alt+Space"}</span>
+              <span>Dictar</span>
+              <span className="kbd">{settings?.shortcut ?? "Ctrl+Shift+Space"}</span>
             </div>
             <div className="hotkey-hint-row">
-              <span>Manos libres</span>
-              <span className="mono" style={{ fontSize: 11 }}>
-                2× toque
-              </span>
+              <span>Reunión</span>
+              <span className="kbd">{settings?.meeting_shortcut ?? "Ctrl+Shift+M"}</span>
             </div>
           </div>
         </div>
@@ -356,8 +373,8 @@ function MainStudio() {
           <div className="banner-notice">
             <span>
               <strong>Vista previa web:</strong> Ejecuta <span className="mono">npm run tauri dev</span>{" "}
-              (escritorio) o <span className="mono">npm run tauri android dev</span> (Android) para
-              activar TinyASR nativo, micrófono real y atajo global.
+              (Windows/macOS/Linux) o <span className="mono">npm run tauri android dev</span> (Android)
+              para activar TinyASR nativo, micrófono real y atajos globales.
             </span>
           </div>
         )}
@@ -388,12 +405,12 @@ function MainStudio() {
                 <h1>Dicta en cualquier lugar</h1>
                 <p>
                   {isMobile
-                    ? "Voz a texto 100% local en Android con TinyASR. Toca o mantén el botón de abajo para dictar."
+                    ? "Voz a texto 100% local en Android con TinyASR. Toca el botón de abajo para dictar o ve a Sesiones para subir audios."
                     : `Mantén pulsado ${settings.shortcut} en cualquier app, habla con naturalidad y suelta para pegar el texto limpio.`}
                 </p>
               </div>
 
-              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
                 <button className="btn btn-sm" onClick={() => setTab("models")}>
                   <Globe size={13} />
                   {settings.language === "auto"
@@ -403,6 +420,16 @@ function MainStudio() {
                 <button className="btn btn-sm" onClick={() => setTab("pipeline")}>
                   <Sliders size={13} />
                   {settings.pipeline_mode === "hybrid" ? "Híbrido" : "Directo"}
+                </button>
+                <button
+                  className={`btn btn-sm ${settings.auto_copy_transcript ? "btn-primary" : ""}`}
+                  title="Activar o desactivar copiado automático al portapapeles"
+                  onClick={() =>
+                    void updateSettings({ auto_copy_transcript: !settings.auto_copy_transcript })
+                  }
+                >
+                  <Copy size={12} />
+                  Auto-copiar: {settings.auto_copy_transcript ? "ON" : "OFF"}
                 </button>
               </div>
             </div>
@@ -449,8 +476,8 @@ function MainStudio() {
                 ) : (
                   <div className="dictate-placeholder">
                     Prueba dictar aquí ahora mismo, o cambia a cualquier otra app y usa{" "}
-                    <span className="kbd">{settings.shortcut}</span>. TinyASR transcribe con puntuación,
-                    mayúsculas y tu diccionario personal en milisegundos.
+                    <span className="kbd">{settings.shortcut}</span>. Para grabar una llamada o subir un
+                    audio con hablantes, usa la pestaña <strong>Sesiones</strong>.
                   </div>
                 )}
 
@@ -539,7 +566,6 @@ function MainStudio() {
               </div>
             </div>
 
-            {/* Recent dictations preview */}
             {history.length > 0 && (
               <div className="card">
                 <div className="card-header">
@@ -574,6 +600,16 @@ function MainStudio() {
               </div>
             )}
           </>
+        )}
+
+        {tab === "sessions" && settings && (
+          <SessionsView
+            settings={settings}
+            catalog={catalog}
+            isMobile={isMobile}
+            onUpdateSettings={(p) => void updateSettings(p)}
+            onDownloadModel={(id) => void handleDownloadModel(id)}
+          />
         )}
 
         {tab === "history" && (
@@ -670,8 +706,8 @@ function MainStudio() {
         {(
           [
             ["dictate", "Dictar", Mic],
+            ["sessions", "Sesiones", Users],
             ["history", "Historial", Clock],
-            ["vocabulary", "Vocab.", BookOpen],
             ["pipeline", "Limpieza", Sliders],
             ["models", "Idiomas", Globe],
             ["settings", "Ajustes", SettingsIcon],

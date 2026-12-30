@@ -32,6 +32,9 @@ pub struct ModelPackSpec {
     pub popular: bool,
 }
 
+pub const SPEAKER_EMBED_URL: &str =
+    "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_resnet34_LM.onnx";
+
 pub const CORE_MODELS: &[CoreModelSpec] = &[
     CoreModelSpec {
         id: "silero_vad",
@@ -55,6 +58,14 @@ pub const CORE_MODELS: &[CoreModelSpec] = &[
         name: "TinyPar (Párrafos)",
         description: "División automática en párrafos y saltos de línea para dictados largos",
         size_mb: 0.7,
+        required: false,
+    },
+    CoreModelSpec {
+        id: "speaker_embed",
+        file: "speaker_embed.onnx",
+        name: "WeSpeaker ResNet34 (Hablantes)",
+        description: "Modelo neural local de embeddings de voz para separar múltiples hablantes en reuniones y audios",
+        size_mb: 25.3,
         required: false,
     },
 ];
@@ -486,6 +497,9 @@ pub fn find_pack_for_language(lang: &str) -> Option<&'static ModelPackSpec> {
 }
 
 pub fn download_urls_for_file(file: &str) -> Vec<String> {
+    if file == "speaker_embed.onnx" {
+        return vec![SPEAKER_EMBED_URL.to_string()];
+    }
     let gz = format!("{file}.gz");
     vec![
         format!("{HF_MODELS_BASE}/{gz}"),

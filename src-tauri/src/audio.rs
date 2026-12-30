@@ -220,6 +220,139 @@ fn handle_samples(
     let _ = pcm_tx.send(pcm_16k);
 }
 
+/// Captures system/call output audio on Windows 11 (native WASAPI Loopback via cpal)
+/// or from a monitor/loopback virtual input device on Linux/macOS.
+/// Returns `Ok(None)` gracefully if system loopback isn't available on the host OS.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn start_system_loopback_capture(
+    pcm_tx: Sender<Vec<f32>>,
+    level_cb: impl Fn(AudioLevelEvent) + Send + Sync + 'static,
+) -> Result<Option<AudioCapture>, String> {
+    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+    use cpal::SampleFormat;
+
+    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<bool, String>>(1);
+    let (stop_tx, stop_rx) = std::sync::mpsc::sync_channel::<()>(1);
+    let level_cb = std::sync::Arc::new(level_cb);
+
+    std::thread::spawn(move || {
+        let init_result = (|| -> Result<Option<cpal::Stream>, String> {
+            let host = cpal::default_host();
+
+            // On Windows 11, opening an input stream on default_output_device() uses WASAPI Loopback natively!
+            #[cfg(target_os = "windows")]
+            let maybe_device = host.default_output_device();
+
+            // On Linux/macOS, look for a PipeWire/PulseAudio monitor or BlackHole/Loopback virtual input
+            #[cfg(not(target_os = "windows"))]
+            let maybe_device = host.input_devices().ok().and_then(|mut devs| {
+                devs.find(|d| {
+                    d.name().ok().is_some_and(|n| {
+                        let low = n.to_lowercase();
+                        low.contains("monitor")
+                            || low.contains("loopback")
+                            || low.contains("blackhole")
+                            || low.contains("stereo mix")
+                    })
+                })
+            });
+
+            let Some(device) = maybe_device else {
+                return Ok(None);
+            };
+
+            #[cfg(target_os = "windows")]
+            let supported = match device.default_output_config() {
+                Ok(c) => c,
+                Err(_) => return Ok(None),
+            };
+            #[cfg(not(target_os = "windows"))]
+            let supported = match device.default_input_config() {
+                Ok(c) => c,
+                Err(_) => return Ok(None),
+            };
+
+            let sample_rate = supported.sample_rate().0;
+            let channels = supported.channels() as usize;
+            let sample_format = supported.sample_format();
+            let config: cpal::StreamConfig = supported.into();
+            let err_fn = |err| log::warn!("System loopback audio stream error: {err}");
+
+            let stream = match sample_format {
+                SampleFormat::F32 => {
+                    let tx = pcm_tx.clone();
+                    let cb = level_cb.clone();
+                    device
+                        .build_input_stream(
+                            &config,
+                            move |data: &[f32], _| {
+                                handle_samples(data, channels, sample_rate, &tx, &*cb);
+                            },
+                            err_fn,
+                            None,
+                        )
+                        .ok()
+                }
+                SampleFormat::I16 => {
+                    let tx = pcm_tx.clone();
+                    let cb = level_cb.clone();
+                    device
+                        .build_input_stream(
+                            &config,
+                            move |data: &[i16], _| {
+                                let floats: Vec<f32> =
+                                    data.iter().map(|&s| s as f32 / 32768.0).collect();
+                                handle_samples(&floats, channels, sample_rate, &tx, &*cb);
+                            },
+                            err_fn,
+                            None,
+                        )
+                        .ok()
+                }
+                _ => None,
+            };
+
+            if let Some(st) = stream {
+                if st.play().is_ok() {
+                    return Ok(Some(st));
+                }
+            }
+            Ok(None)
+        })();
+
+        match init_result {
+            Ok(Some(stream)) => {
+                let _ = ready_tx.send(Ok(true));
+                let _ = stop_rx.recv();
+                drop(stream);
+            }
+            Ok(None) => {
+                let _ = ready_tx.send(Ok(false));
+            }
+            Err(err) => {
+                let _ = ready_tx.send(Err(err));
+            }
+        }
+    });
+
+    match ready_rx.recv() {
+        Ok(Ok(true)) => Ok(Some(AudioCapture {
+            stop_tx: Some(stop_tx),
+        })),
+        Ok(Ok(false)) => Ok(None),
+        Ok(Err(err)) => Err(err),
+        Err(_) => Ok(None),
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub fn start_system_loopback_capture(
+    _pcm_tx: Sender<Vec<f32>>,
+    _level_cb: impl Fn(AudioLevelEvent) + Send + Sync + 'static,
+) -> Result<Option<AudioCapture>, String> {
+    Ok(None)
+}
+
 /// Computes RMS and N organic center-weighted waveform bars for any mono f32 buffer (Desktop & Android).
 pub fn analyze_waveform(mono: &[f32], count: usize) -> (f32, Vec<f32>) {
     if mono.is_empty() || count == 0 {

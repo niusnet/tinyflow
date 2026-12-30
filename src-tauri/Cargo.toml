@@ -1,7 +1,7 @@
 [package]
 name = "tinyflow"
-version = "0.1.0"
-description = "Local-first voice dictation powered by TinyASR — inspired by Wispr Flow & Hex (macOS, Windows, Linux & Android)"
+version = "0.2.0"
+description = "Local-first voice dictation & meeting transcription powered by TinyASR — inspired by Wispr Flow & Hex (Windows 11, Android, macOS & Linux)"
 authors = ["TinyFlow"]
 license = "Apache-2.0"
 edition = "2024"
@@ -29,6 +29,9 @@ dirs = "5"
 log = "0.4"
 env_logger = "0.11"
 thiserror = "2"
+base64 = "0.22"
+symphonia = { version = "0.5", default-features = false, features = ["mp3", "wav", "flac", "ogg", "vorbis", "isomp4", "aac", "pcm", "adpcm"] }
+tract-onnx = "0.21"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri = { version = "2", features = ["tray-icon", "image-png"] }

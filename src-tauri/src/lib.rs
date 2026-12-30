@@ -1,19 +1,25 @@
 pub mod audio;
+pub mod audio_file;
 pub mod catalog;
+pub mod diarizer;
 pub mod engine;
 pub mod hotkey;
 pub mod injector;
 pub mod model_manager;
 pub mod pipeline;
+pub mod sessions;
 pub mod storage;
 
 use crate::audio::{AudioCapture, AudioDeviceInfo, AudioLevelEvent, analyze_waveform};
 use crate::engine::{PartialTranscriptEvent, TinyAsrRuntime};
 use crate::model_manager::ModelCatalogOverview;
 use crate::pipeline::PipelineOutput;
+use crate::sessions::ExportedFileResult;
 use crate::storage::{
-    HistoryItem, LlmConfig, Settings, Storage, UsageStats, VocabularyData, compute_stats,
+    DiarizationMode, HistoryItem, LlmConfig, SessionRecord, Settings, Storage, UsageStats,
+    VocabularyData, compute_stats,
 };
+use base64::Engine as _;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -41,6 +47,17 @@ pub struct DictationStatusEvent {
     pub final_text: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MeetingStatusEvent {
+    /// "idle" | "recording" | "processing" | "done" | "error"
+    pub state: String,
+    pub title: String,
+    pub has_system_audio: bool,
+    pub elapsed_ms: u64,
+    pub message: Option<String>,
+    pub session_id: Option<String>,
+}
+
 struct ActiveDictation {
     _capture: Option<AudioCapture>,
     pcm_tx: Option<Sender<Vec<f32>>>,
@@ -48,14 +65,28 @@ struct ActiveDictation {
     mode: String,
 }
 
+struct ActiveMeeting {
+    title: String,
+    started_at: std::time::Instant,
+    _mic_capture: Option<AudioCapture>,
+    _sys_capture: Option<AudioCapture>,
+    mic_buf: Arc<Mutex<Vec<f32>>>,
+    sys_buf: Arc<Mutex<Vec<f32>>>,
+    has_system_audio: bool,
+    stop_flag: Arc<AtomicBool>,
+}
+
 pub struct AppState {
     pub storage: Storage,
     pub settings: Mutex<Settings>,
     pub vocabulary: Mutex<VocabularyData>,
     pub history: Mutex<Vec<HistoryItem>>,
+    pub sessions: Mutex<Vec<SessionRecord>>,
     pub runtime: Arc<Mutex<TinyAsrRuntime>>,
     active: Mutex<Option<ActiveDictation>>,
+    active_meeting: Mutex<Option<ActiveMeeting>>,
     current_status: Mutex<DictationStatusEvent>,
+    meeting_status: Mutex<MeetingStatusEvent>,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     hotkey_sm: Arc<Mutex<hotkey::HotkeyStateMachine>>,
 }
@@ -65,6 +96,7 @@ impl AppState {
         let settings = storage.load_settings();
         let vocabulary = storage.load_vocabulary();
         let history = storage.load_history();
+        let sessions = storage.load_sessions();
         let runtime = Arc::new(Mutex::new(TinyAsrRuntime::new(
             storage.models_dir(),
             settings.threads,
@@ -77,14 +109,24 @@ impl AppState {
             settings: Mutex::new(settings),
             vocabulary: Mutex::new(vocabulary),
             history: Mutex::new(history),
+            sessions: Mutex::new(sessions),
             runtime,
             active: Mutex::new(None),
+            active_meeting: Mutex::new(None),
             current_status: Mutex::new(DictationStatusEvent {
                 state: "idle".to_string(),
                 mode: "manual".to_string(),
                 language: initial_lang,
                 message: None,
                 final_text: None,
+            }),
+            meeting_status: Mutex::new(MeetingStatusEvent {
+                state: "idle".to_string(),
+                title: String::new(),
+                has_system_audio: false,
+                elapsed_ms: 0,
+                message: None,
+                session_id: None,
             }),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             hotkey_sm: Arc::new(Mutex::new(hotkey::HotkeyStateMachine::default())),
@@ -99,6 +141,15 @@ fn emit_status(app: &AppHandle, status: DictationStatusEvent) {
         }
     }
     let _ = app.emit("dictation-status", status);
+}
+
+fn emit_meeting_status(app: &AppHandle, status: MeetingStatusEvent) {
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Ok(mut cur) = state.meeting_status.lock() {
+            *cur = status.clone();
+        }
+    }
+    let _ = app.emit("meeting-status", status);
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -150,6 +201,8 @@ fn hide_pill_delayed(app: AppHandle, delay_ms: u64) {
 #[cfg(any(target_os = "android", target_os = "ios"))]
 fn hide_pill_delayed(_app: AppHandle, _delay_ms: u64) {}
 
+// ─────────────────────────────── Quick Dictation Engine ───────────────────────────────
+
 fn begin_dictation_session(
     app: &AppHandle,
     mode: &str,
@@ -158,7 +211,6 @@ fn begin_dictation_session(
 ) -> Result<(), String> {
     let state = app.state::<AppState>();
 
-    // Ensure no session is already active
     {
         let guard = state.active.lock().map_err(|_| "State lock error")?;
         if guard.is_some() {
@@ -177,11 +229,9 @@ fn begin_dictation_session(
         .map_err(|_| "Vocabulary lock error")?
         .clone();
 
-    // Quick pre-flight check so users get an instant helpful message if no model is installed
     let installed = model_manager::installed_packs(&state.storage.models_dir());
     if installed.is_empty() {
-        let msg = "Descarga al menos un idioma en 'Idiomas y Modelos' para empezar a dictar."
-            .to_string();
+        let msg = "Descarga al menos un idioma en 'Idiomas' para empezar a dictar.".to_string();
         position_and_show_pill(app);
         emit_status(
             app,
@@ -312,14 +362,18 @@ fn begin_dictation_session(
                         0
                     };
 
-                    if auto_paste && !final_text.is_empty() {
-                        if let Err(err) = injector::inject_text(
-                            &final_text,
-                            settings.paste_mode,
-                            settings.restore_clipboard,
-                            settings.restore_clipboard_delay_ms,
-                        ) {
-                            log::warn!("Auto-paste failed: {err}");
+                    if !final_text.is_empty() {
+                        if auto_paste {
+                            if let Err(err) = injector::inject_text(
+                                &final_text,
+                                settings.paste_mode,
+                                settings.restore_clipboard && !settings.auto_copy_transcript,
+                                settings.restore_clipboard_delay_ms,
+                            ) {
+                                log::warn!("Auto-paste failed: {err}");
+                            }
+                        } else if settings.auto_copy_transcript {
+                            let _ = injector::copy_to_clipboard(&final_text);
                         }
                     }
 
@@ -409,7 +463,6 @@ fn finish_dictation_session(app: &AppHandle, cancel: bool) {
                 },
             );
         }
-        // Dropping pcm_tx signals the TinyASR worker thread to run session.finish()
         let _ = session.pcm_tx.take();
         let _ = session._capture.take();
     }
@@ -419,6 +472,294 @@ fn finish_dictation_session(app: &AppHandle, cancel: bool) {
         if let Ok(mut sm) = state.hotkey_sm.lock() {
             sm.reset();
         }
+    }
+}
+
+// ─────────────────────────────── Live Meeting / Session Engine ───────────────────────────────
+
+fn begin_meeting_session(
+    app: &AppHandle,
+    title: Option<String>,
+    use_native_audio: bool,
+) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    {
+        let guard = state
+            .active_meeting
+            .lock()
+            .map_err(|_| "Meeting lock error")?;
+        if guard.is_some() {
+            return Ok(());
+        }
+    }
+
+    let settings = state
+        .settings
+        .lock()
+        .map_err(|_| "Settings lock error")?
+        .clone();
+
+    let installed = model_manager::installed_packs(&state.storage.models_dir());
+    if installed.is_empty() {
+        return Err(
+            "Descarga al menos un modelo de idioma en 'Idiomas' antes de grabar una sesión."
+                .to_string(),
+        );
+    }
+
+    let session_title = title
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or_else(|| format!("Sesión {}", Utc::now().format("%d/%m %H:%M")));
+
+    let mic_buf = Arc::new(Mutex::new(Vec::<f32>::new()));
+    let sys_buf = Arc::new(Mutex::new(Vec::<f32>::new()));
+    let stop_flag = Arc::new(AtomicBool::new(false));
+
+    let (mic_capture, sys_capture, has_sys) = if use_native_audio {
+        // Track A: Microphone (Tú)
+        let (mic_tx, mic_rx) = mpsc::channel::<Vec<f32>>();
+        let mic_buf_bg = mic_buf.clone();
+        std::thread::spawn(move || {
+            while let Ok(chunk) = mic_rx.recv() {
+                if let Ok(mut b) = mic_buf_bg.lock() {
+                    b.extend_from_slice(&chunk);
+                }
+            }
+        });
+        let app_lvl = app.clone();
+        let last_emit = Arc::new(Mutex::new(std::time::Instant::now()));
+        let mic_cap = audio::start_capture(settings.microphone.as_deref(), mic_tx, move |ev| {
+            if let Ok(mut t) = last_emit.lock() {
+                if t.elapsed().as_millis() >= 60 {
+                    *t = std::time::Instant::now();
+                    let _ = app_lvl.emit("meeting-audio-level", ev);
+                }
+            }
+        })?;
+
+        // Track B: Optional System Loopback (Windows 11 WASAPI Loopback / Monitor)
+        let sys_cap = if settings.capture_system_audio {
+            let (sys_tx, sys_rx) = mpsc::channel::<Vec<f32>>();
+            let sys_buf_bg = sys_buf.clone();
+            std::thread::spawn(move || {
+                while let Ok(chunk) = sys_rx.recv() {
+                    if let Ok(mut b) = sys_buf_bg.lock() {
+                        b.extend_from_slice(&chunk);
+                    }
+                }
+            });
+            audio::start_system_loopback_capture(sys_tx, |_| {}).unwrap_or(None)
+        } else {
+            None
+        };
+        let has_sys = sys_cap.is_some();
+        (Some(mic_cap), sys_cap, has_sys)
+    } else {
+        (None, None, false)
+    };
+
+    let started_at = std::time::Instant::now();
+    {
+        let mut active = state
+            .active_meeting
+            .lock()
+            .map_err(|_| "Meeting lock error")?;
+        *active = Some(ActiveMeeting {
+            title: session_title.clone(),
+            started_at,
+            _mic_capture: mic_capture,
+            _sys_capture: sys_capture,
+            mic_buf,
+            sys_buf,
+            has_system_audio: has_sys,
+            stop_flag: stop_flag.clone(),
+        });
+    }
+
+    emit_meeting_status(
+        app,
+        MeetingStatusEvent {
+            state: "recording".to_string(),
+            title: session_title.clone(),
+            has_system_audio: has_sys,
+            elapsed_ms: 0,
+            message: Some(if has_sys {
+                "Grabando Micrófono (Tú) + Audio del sistema".to_string()
+            } else {
+                "Grabando sesión por micrófono".to_string()
+            }),
+            session_id: None,
+        },
+    );
+
+    // Emit elapsed timer every second while recording
+    let app_timer = app.clone();
+    tauri::async_runtime::spawn(async move {
+        while !stop_flag.load(Ordering::Relaxed) {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            if stop_flag.load(Ordering::Relaxed) {
+                break;
+            }
+            emit_meeting_status(
+                &app_timer,
+                MeetingStatusEvent {
+                    state: "recording".to_string(),
+                    title: session_title.clone(),
+                    has_system_audio: has_sys,
+                    elapsed_ms: started_at.elapsed().as_millis() as u64,
+                    message: None,
+                    session_id: None,
+                },
+            );
+        }
+    });
+
+    Ok(())
+}
+
+fn finish_meeting_session(app: &AppHandle, cancel: bool) {
+    let state = app.state::<AppState>();
+    let active = {
+        let mut guard = match state.active_meeting.lock() {
+            Ok(g) => g,
+            Err(_) => return,
+        };
+        guard.take()
+    };
+
+    let Some(meeting) = active else {
+        return;
+    };
+
+    meeting.stop_flag.store(true, Ordering::Relaxed);
+    let elapsed_ms = meeting.started_at.elapsed().as_millis() as u64;
+    let title = meeting.title.clone();
+    let has_sys = meeting.has_system_audio;
+    let mic_pcm = meeting
+        .mic_buf
+        .lock()
+        .map(|v| v.clone())
+        .unwrap_or_default();
+    let sys_pcm = if has_sys {
+        meeting.sys_buf.lock().ok().map(|v| v.clone())
+    } else {
+        None
+    };
+    drop(meeting);
+
+    if cancel {
+        emit_meeting_status(
+            app,
+            MeetingStatusEvent {
+                state: "idle".to_string(),
+                title,
+                has_system_audio: has_sys,
+                elapsed_ms,
+                message: Some("Sesión cancelada".to_string()),
+                session_id: None,
+            },
+        );
+        return;
+    }
+
+    emit_meeting_status(
+        app,
+        MeetingStatusEvent {
+            state: "processing".to_string(),
+            title: title.clone(),
+            has_system_audio: has_sys,
+            elapsed_ms,
+            message: Some("Transcribiendo con TinyASR y detectando hablantes...".to_string()),
+            session_id: None,
+        },
+    );
+
+    let settings = state
+        .settings
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_default();
+    let vocab = state
+        .vocabulary
+        .lock()
+        .map(|v| v.clone())
+        .unwrap_or_default();
+    let runtime = state.runtime.clone();
+    let models_dir = state.storage.models_dir();
+    let app_done = app.clone();
+
+    tauri::async_runtime::spawn(async move {
+        match sessions::build_session_record(
+            runtime,
+            &models_dir,
+            title.clone(),
+            "live_meeting",
+            None,
+            mic_pcm,
+            sys_pcm,
+            settings.clone(),
+            vocab,
+            None,
+            None,
+        )
+        .await
+        {
+            Ok(record) => {
+                if settings.auto_copy_transcript {
+                    let md = sessions::format_session_markdown(&record);
+                    let _ = injector::copy_to_clipboard(&md);
+                }
+                if let Some(st) = app_done.try_state::<AppState>() {
+                    // Auto-save Markdown transcript file to disk
+                    let _ = sessions::export_session_to_disk(
+                        &st.storage.transcripts_dir(),
+                        &record,
+                        "md",
+                    );
+                    if let Ok(mut list) = st.sessions.lock() {
+                        list.insert(0, record.clone());
+                        let _ = st.storage.save_sessions(&list);
+                    }
+                }
+                let _ = app_done.emit("session-completed", &record);
+                emit_meeting_status(
+                    &app_done,
+                    MeetingStatusEvent {
+                        state: "done".to_string(),
+                        title: record.title,
+                        has_system_audio: has_sys,
+                        elapsed_ms: record.duration_ms,
+                        message: Some("Transcripción lista".to_string()),
+                        session_id: Some(record.id),
+                    },
+                );
+            }
+            Err(err) => {
+                emit_meeting_status(
+                    &app_done,
+                    MeetingStatusEvent {
+                        state: "error".to_string(),
+                        title,
+                        has_system_audio: has_sys,
+                        elapsed_ms,
+                        message: Some(err),
+                        session_id: None,
+                    },
+                );
+            }
+        }
+    });
+}
+
+fn toggle_meeting_from_hotkey(app: &AppHandle) {
+    let is_recording = app
+        .try_state::<AppState>()
+        .and_then(|s| s.active_meeting.lock().ok().map(|g| g.is_some()))
+        .unwrap_or(false);
+    if is_recording {
+        finish_meeting_session(app, false);
+    } else {
+        let _ = begin_meeting_session(app, None, true);
     }
 }
 
@@ -449,10 +790,10 @@ fn save_settings(
     state: State<'_, AppState>,
     settings: Settings,
 ) -> Result<Settings, String> {
-    let old_shortcut = state
+    let (old_shortcut, old_meeting) = state
         .settings
         .lock()
-        .map(|s| s.shortcut.clone())
+        .map(|s| (s.shortcut.clone(), s.meeting_shortcut.clone()))
         .unwrap_or_default();
 
     state.storage.save_settings(&settings)?;
@@ -468,11 +809,11 @@ fn save_settings(
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    if old_shortcut != settings.shortcut {
-        let _ = bind_global_hotkey(&app, &settings.shortcut);
+    if old_shortcut != settings.shortcut || old_meeting != settings.meeting_shortcut {
+        let _ = bind_global_hotkeys(&app, &settings.shortcut, &settings.meeting_shortcut);
     }
     #[cfg(any(target_os = "android", target_os = "ios"))]
-    let _ = (&app, old_shortcut);
+    let _ = (&app, old_shortcut, old_meeting);
 
     let _ = app.emit("settings-updated", &settings);
     Ok(settings)
@@ -572,7 +913,6 @@ fn start_dictation(app: AppHandle, auto_paste: bool) -> Result<(), String> {
     begin_dictation_session(&app, mode, auto_paste, use_native)
 }
 
-/// Cross-platform / Android audio streaming entrypoint: frontend captures WebAudio PCM and pushes chunks.
 #[tauri::command]
 fn start_pcm_dictation(app: AppHandle, auto_paste: bool) -> Result<(), String> {
     let mode = if cfg!(any(target_os = "android", target_os = "ios")) {
@@ -633,6 +973,239 @@ fn get_dictation_status(state: State<'_, AppState>) -> Result<DictationStatusEve
         .map_err(|_| "Status lock error".to_string())
 }
 
+// ─────────────────────── Meeting & Audio File Session Commands ───────────────────────
+
+#[tauri::command]
+fn start_meeting_session(app: AppHandle, title: Option<String>) -> Result<(), String> {
+    let use_native = !cfg!(any(target_os = "android", target_os = "ios"));
+    begin_meeting_session(&app, title, use_native)
+}
+
+#[tauri::command]
+fn start_meeting_pcm_session(app: AppHandle, title: Option<String>) -> Result<(), String> {
+    begin_meeting_session(&app, title, false)
+}
+
+#[tauri::command]
+fn push_meeting_pcm_chunk(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    samples: Vec<f32>,
+    sample_rate: u32,
+) -> Result<(), String> {
+    if samples.is_empty() {
+        return Ok(());
+    }
+    let (rms, bars) = analyze_waveform(&samples, 12);
+    let _ = app.emit("meeting-audio-level", AudioLevelEvent { rms, bars });
+
+    let pcm_16k = if sample_rate == tinyasr::SAMPLE_RATE || sample_rate == 0 {
+        samples
+    } else {
+        tinyasr::lid::resample(&samples, sample_rate, tinyasr::SAMPLE_RATE)
+    };
+
+    let guard = state
+        .active_meeting
+        .lock()
+        .map_err(|_| "Active meeting lock error".to_string())?;
+    if let Some(meeting) = guard.as_ref() {
+        if let Ok(mut buf) = meeting.mic_buf.lock() {
+            buf.extend_from_slice(&pcm_16k);
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn stop_meeting_session(app: AppHandle) {
+    finish_meeting_session(&app, false);
+}
+
+#[tauri::command]
+fn cancel_meeting_session(app: AppHandle) {
+    finish_meeting_session(&app, true);
+}
+
+#[tauri::command]
+fn get_meeting_status(state: State<'_, AppState>) -> Result<MeetingStatusEvent, String> {
+    state
+        .meeting_status
+        .lock()
+        .map(|s| s.clone())
+        .map_err(|_| "Meeting status lock error".to_string())
+}
+
+#[tauri::command]
+async fn transcribe_audio_file(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    file_name: String,
+    audio_base64: String,
+    diarization_mode: Option<DiarizationMode>,
+    language: Option<String>,
+) -> Result<SessionRecord, String> {
+    let settings = state
+        .settings
+        .lock()
+        .map_err(|_| "Settings lock error")?
+        .clone();
+    let vocab = state
+        .vocabulary
+        .lock()
+        .map_err(|_| "Vocabulary lock error")?
+        .clone();
+    let runtime = state.runtime.clone();
+    let models_dir = state.storage.models_dir();
+    let transcripts_dir = state.storage.transcripts_dir();
+
+    let raw_bytes = base64::engine::general_purpose::STANDARD
+        .decode(audio_base64.trim())
+        .map_err(|e| format!("No se pudo leer el archivo codificado: {e}"))?;
+
+    let fname_clone = file_name.clone();
+    let decoded = tokio::task::spawn_blocking(move || {
+        audio_file::decode_audio_bytes(raw_bytes, Some(&fname_clone))
+    })
+    .await
+    .map_err(|e| format!("Error decodificando archivo de audio: {e}"))??;
+
+    let clean_title = std::path::Path::new(&file_name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Audio subido")
+        .to_string();
+
+    let record = sessions::build_session_record(
+        runtime,
+        &models_dir,
+        clean_title,
+        "audio_file",
+        Some(file_name),
+        decoded.pcm_16k,
+        None,
+        settings.clone(),
+        vocab,
+        diarization_mode,
+        language,
+    )
+    .await?;
+
+    if settings.auto_copy_transcript {
+        let md = sessions::format_session_markdown(&record);
+        let _ = injector::copy_to_clipboard(&md);
+    }
+
+    let _ = sessions::export_session_to_disk(&transcripts_dir, &record, "md");
+
+    {
+        let mut list = state
+            .sessions
+            .lock()
+            .map_err(|_| "Sessions lock error")?;
+        list.insert(0, record.clone());
+        state.storage.save_sessions(&list)?;
+    }
+
+    let _ = app.emit("session-completed", &record);
+    Ok(record)
+}
+
+#[tauri::command]
+fn list_sessions(state: State<'_, AppState>) -> Result<Vec<SessionRecord>, String> {
+    state
+        .sessions
+        .lock()
+        .map(|s| s.clone())
+        .map_err(|_| "Sessions lock error".to_string())
+}
+
+#[tauri::command]
+fn rename_session_speaker(
+    state: State<'_, AppState>,
+    session_id: String,
+    speaker_id: String,
+    new_name: String,
+) -> Result<SessionRecord, String> {
+    let trimmed = new_name.trim();
+    if trimmed.is_empty() {
+        return Err("El nombre del hablante no puede estar vacío.".to_string());
+    }
+    let mut list = state
+        .sessions
+        .lock()
+        .map_err(|_| "Sessions lock error")?;
+    let session = list
+        .iter_mut()
+        .find(|s| s.id == session_id)
+        .ok_or_else(|| "Sesión no encontrada.".to_string())?;
+
+    for spk in &mut session.speakers {
+        if spk.id == speaker_id {
+            spk.name = trimmed.to_string();
+        }
+    }
+    for seg in &mut session.segments {
+        if seg.speaker_id == speaker_id {
+            seg.speaker_name = trimmed.to_string();
+        }
+    }
+    let updated = session.clone();
+    state.storage.save_sessions(&list)?;
+    Ok(updated)
+}
+
+#[tauri::command]
+fn rename_session_title(
+    state: State<'_, AppState>,
+    session_id: String,
+    new_title: String,
+) -> Result<SessionRecord, String> {
+    let trimmed = new_title.trim();
+    if trimmed.is_empty() {
+        return Err("El título no puede estar vacío.".to_string());
+    }
+    let mut list = state
+        .sessions
+        .lock()
+        .map_err(|_| "Sessions lock error")?;
+    let session = list
+        .iter_mut()
+        .find(|s| s.id == session_id)
+        .ok_or_else(|| "Sesión no encontrada.".to_string())?;
+    session.title = trimmed.to_string();
+    let updated = session.clone();
+    state.storage.save_sessions(&list)?;
+    Ok(updated)
+}
+
+#[tauri::command]
+fn delete_session(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let mut list = state
+        .sessions
+        .lock()
+        .map_err(|_| "Sessions lock error")?;
+    list.retain(|s| s.id != id);
+    state.storage.save_sessions(&list)
+}
+
+#[tauri::command]
+fn export_session_transcript(
+    state: State<'_, AppState>,
+    session_id: String,
+    format: String,
+) -> Result<ExportedFileResult, String> {
+    let list = state
+        .sessions
+        .lock()
+        .map_err(|_| "Sessions lock error")?;
+    let session = list
+        .iter()
+        .find(|s| s.id == session_id)
+        .ok_or_else(|| "Sesión no encontrada.".to_string())?;
+    sessions::export_session_to_disk(&state.storage.transcripts_dir(), session, &format)
+}
+
 #[tauri::command]
 async fn preview_pipeline(
     state: State<'_, AppState>,
@@ -663,7 +1236,10 @@ fn copy_text(text: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn paste_text_now(state: State<'_, AppState>, text: String) -> Result<injector::InjectionResult, String> {
+fn paste_text_now(
+    state: State<'_, AppState>,
+    text: String,
+) -> Result<injector::InjectionResult, String> {
     let settings = state
         .settings
         .lock()
@@ -708,22 +1284,36 @@ fn show_pill_preview(app: AppHandle) {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn bind_global_hotkey(app: &AppHandle, shortcut: &str) -> Result<(), String> {
+fn bind_global_hotkeys(
+    app: &AppHandle,
+    dictation_shortcut: &str,
+    meeting_shortcut: &str,
+) -> Result<(), String> {
     let state = app.state::<AppState>();
     let sm = state.hotkey_sm.clone();
-    let app_cb = app.clone();
-    hotkey::register_shortcut(app, shortcut, sm, move |action| match action {
-        hotkey::HotkeyAction::StartHold => {
-            let _ = begin_dictation_session(&app_cb, "hold", true, true);
-        }
-        hotkey::HotkeyAction::StartLocked => {
-            let _ = begin_dictation_session(&app_cb, "locked", true, true);
-        }
-        hotkey::HotkeyAction::Stop => {
-            finish_dictation_session(&app_cb, false);
-        }
-        hotkey::HotkeyAction::None => {}
-    })
+    let app_dict = app.clone();
+    let app_meet = app.clone();
+    hotkey::register_shortcuts(
+        app,
+        dictation_shortcut,
+        meeting_shortcut,
+        sm,
+        move |action| match action {
+            hotkey::HotkeyAction::StartHold => {
+                let _ = begin_dictation_session(&app_dict, "hold", true, true);
+            }
+            hotkey::HotkeyAction::StartLocked => {
+                let _ = begin_dictation_session(&app_dict, "locked", true, true);
+            }
+            hotkey::HotkeyAction::Stop => {
+                finish_dictation_session(&app_dict, false);
+            }
+            hotkey::HotkeyAction::None => {}
+        },
+        move || {
+            toggle_meeting_from_hotkey(&app_meet);
+        },
+    )
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -733,15 +1323,17 @@ fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
     let open_item = MenuItemBuilder::with_id("open", "Abrir TinyFlow").build(app)?;
     let dictate_item = MenuItemBuilder::with_id("dictate", "Iniciar / Detener dictado").build(app)?;
+    let meeting_item =
+        MenuItemBuilder::with_id("meeting", "Grabar / Detener reunión").build(app)?;
     let quit_item = MenuItemBuilder::with_id("quit", "Salir").build(app)?;
 
     let menu = MenuBuilder::new(app)
-        .items(&[&dictate_item, &open_item, &quit_item])
+        .items(&[&dictate_item, &meeting_item, &open_item, &quit_item])
         .build()?;
 
     let mut builder = TrayIconBuilder::new()
         .menu(&menu)
-        .tooltip("TinyFlow — Dictado local con TinyASR")
+        .tooltip("TinyFlow — Dictado y reuniones locales con TinyASR")
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open" => {
                 if let Some(win) = app.get_webview_window("main") {
@@ -759,6 +1351,9 @@ fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 } else {
                     let _ = begin_dictation_session(app, "locked", true, true);
                 }
+            }
+            "meeting" => {
+                toggle_meeting_from_hotkey(app);
             }
             "quit" => {
                 app.exit(0);
@@ -805,7 +1400,9 @@ pub fn run() {
                 .app_data_dir()
                 .unwrap_or_else(|_| Storage::default_root());
             let storage = Storage::new(data_dir).map_err(std::io::Error::other)?;
-            let initial_shortcut = storage.load_settings().shortcut;
+            let cfg = storage.load_settings();
+            let initial_shortcut = cfg.shortcut;
+            let initial_meeting = cfg.meeting_shortcut;
             app.manage(AppState::new(storage));
 
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -813,12 +1410,14 @@ pub fn run() {
                 if let Err(err) = setup_tray(app) {
                     log::warn!("Tray icon unavailable in this desktop environment: {err}");
                 }
-                if let Err(err) = bind_global_hotkey(app.handle(), &initial_shortcut) {
+                if let Err(err) =
+                    bind_global_hotkeys(app.handle(), &initial_shortcut, &initial_meeting)
+                {
                     log::warn!("Initial global hotkey binding skipped: {err}");
                 }
             }
             #[cfg(any(target_os = "android", target_os = "ios"))]
-            let _ = initial_shortcut;
+            let _ = (initial_shortcut, initial_meeting);
 
             Ok(())
         })
@@ -842,6 +1441,18 @@ pub fn run() {
             stop_dictation,
             cancel_dictation,
             get_dictation_status,
+            start_meeting_session,
+            start_meeting_pcm_session,
+            push_meeting_pcm_chunk,
+            stop_meeting_session,
+            cancel_meeting_session,
+            get_meeting_status,
+            transcribe_audio_file,
+            list_sessions,
+            rename_session_speaker,
+            rename_session_title,
+            delete_session,
+            export_session_transcript,
             preview_pipeline,
             test_llm,
             copy_text,

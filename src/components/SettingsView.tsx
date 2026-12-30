@@ -1,8 +1,10 @@
 import { useState } from "react";
-import { Keyboard, Mic, Monitor, Moon, Smartphone, Sun } from "lucide-react";
+import { Keyboard, Mic, Monitor, Moon, Smartphone, Sun, Users } from "lucide-react";
 import { api } from "../lib/tauriBridge";
 import type {
   AudioDeviceInfo,
+  DiarizationApiProvider,
+  DiarizationMode,
   HotkeyMode,
   PasteMode,
   PlatformInfo,
@@ -16,7 +18,8 @@ interface SettingsViewProps {
   onUpdate: (patch: Partial<Settings>) => void;
 }
 
-const SHORTCUT_PRESETS = ["Alt+Space", "Ctrl+Shift+Space", "Alt+D", "F8", "Ctrl+Alt+V"];
+const SHORTCUT_PRESETS = ["Ctrl+Shift+Space", "Alt+Space", "Alt+D", "F8"];
+const MEETING_PRESETS = ["Ctrl+Shift+M", "Alt+M", "Ctrl+Alt+R", "F9"];
 
 export function SettingsView({
   settings,
@@ -24,11 +27,11 @@ export function SettingsView({
   platform,
   onUpdate,
 }: SettingsViewProps) {
-  const [capturingKey, setCapturingKey] = useState(false);
+  const [capturingTarget, setCapturingTarget] = useState<"dictation" | "meeting" | null>(null);
   const isMobile = Boolean(platform?.is_mobile);
 
   const handleKeyCapture = (ev: React.KeyboardEvent<HTMLButtonElement>) => {
-    if (!capturingKey) return;
+    if (!capturingTarget) return;
     ev.preventDefault();
     ev.stopPropagation();
 
@@ -49,8 +52,17 @@ export function SettingsView({
           : rawKey;
     parts.push(normalized);
 
-    onUpdate({ shortcut: parts.join("+") });
-    setCapturingKey(false);
+    const combo = parts.join("+");
+    if (capturingTarget === "dictation") {
+      onUpdate({ shortcut: combo });
+    } else {
+      onUpdate({ meeting_shortcut: combo });
+    }
+    setCapturingTarget(null);
+  };
+
+  const updateDiarApi = (patch: Partial<Settings["diarization_api"]>) => {
+    onUpdate({ diarization_api: { ...settings.diarization_api, ...patch } });
   };
 
   return (
@@ -59,7 +71,8 @@ export function SettingsView({
         <div>
           <h1>Ajustes</h1>
           <p>
-            Configura el atajo global, comportamiento de pegado, rendimiento de TinyASR y apariencia.
+            Configura tus atajos globales (dictado rápido y reuniones), copiado automático, los 3
+            motores de hablantes y el rendimiento de TinyASR.
           </p>
         </div>
         {platform && (
@@ -69,17 +82,16 @@ export function SettingsView({
         )}
       </div>
 
-      {/* Desktop Hotkey & Paste settings */}
+      {/* Desktop Hotkeys & Paste settings */}
       {!isMobile ? (
         <div className="card">
           <div className="card-header">
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
               <Keyboard size={16} />
               <div>
-                <div className="card-title">Atajo global y auto-pegado</div>
+                <div className="card-title">Atajos globales y comportamiento de salida</div>
                 <div className="card-subtitle">
-                  Inspirado en Hex: funciona desde cualquier aplicación (Slack, VS Code, navegador,
-                  terminal).
+                  Asigna una tecla rápida para dictado instantáneo y otra para grabar sesiones/llamadas.
                 </div>
               </div>
             </div>
@@ -87,16 +99,18 @@ export function SettingsView({
 
           <div className="setting-row">
             <div className="setting-meta">
-              <h3>Combinación de teclas</h3>
-              <p>Haz clic para grabar un nuevo atajo o elige un ajuste rápido.</p>
+              <h3>Atajo de dictado rápido</h3>
+              <p>Haz clic para grabar tu combinación preferida o elige un ajuste rápido.</p>
             </div>
             <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 8 }}>
               <button
-                className={`btn ${capturingKey ? "btn-record" : ""}`}
-                onClick={() => setCapturingKey((v) => !v)}
+                className={`btn ${capturingTarget === "dictation" ? "btn-record" : ""}`}
+                onClick={() =>
+                  setCapturingTarget((v) => (v === "dictation" ? null : "dictation"))
+                }
                 onKeyDown={handleKeyCapture}
               >
-                {capturingKey ? "Pulsa las teclas..." : settings.shortcut}
+                {capturingTarget === "dictation" ? "Pulsa las teclas..." : settings.shortcut}
               </button>
               <div className="lang-chips">
                 {SHORTCUT_PRESETS.map((preset) => (
@@ -114,7 +128,36 @@ export function SettingsView({
 
           <div className="setting-row">
             <div className="setting-meta">
-              <h3>Modo de activación</h3>
+              <h3>Atajo de Sesiones / Reuniones</h3>
+              <p>Inicia o detiene al instante una grabación con detección de hablantes desde cualquier app.</p>
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 8 }}>
+              <button
+                className={`btn ${capturingTarget === "meeting" ? "btn-record" : ""}`}
+                onClick={() => setCapturingTarget((v) => (v === "meeting" ? null : "meeting"))}
+                onKeyDown={handleKeyCapture}
+              >
+                {capturingTarget === "meeting"
+                  ? "Pulsa las teclas..."
+                  : settings.meeting_shortcut}
+              </button>
+              <div className="lang-chips">
+                {MEETING_PRESETS.map((preset) => (
+                  <button
+                    key={preset}
+                    className={`btn btn-sm ${settings.meeting_shortcut === preset ? "btn-primary" : "btn-ghost"}`}
+                    onClick={() => onUpdate({ meeting_shortcut: preset })}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="setting-row">
+            <div className="setting-meta">
+              <h3>Modo de activación (dictado)</h3>
               <p>
                 <strong>Inteligente</strong>: mantener = hablar y soltar; doble toque = manos libres.
               </p>
@@ -162,7 +205,23 @@ export function SettingsView({
             </div>
           </div>
 
-          {settings.paste_mode === "clipboard_paste" && (
+          <div className="setting-row">
+            <div className="setting-meta">
+              <h3>Copiar automáticamente la transcripción</h3>
+              <p>
+                Copia al portapapeles cada transcripción al terminar (tanto dictados como sesiones y
+                archivos de audio).
+              </p>
+            </div>
+            <button
+              className={`toggle ${settings.auto_copy_transcript ? "on" : ""}`}
+              onClick={() =>
+                onUpdate({ auto_copy_transcript: !settings.auto_copy_transcript })
+              }
+            />
+          </div>
+
+          {settings.paste_mode === "clipboard_paste" && !settings.auto_copy_transcript && (
             <div className="setting-row">
               <div className="setting-meta">
                 <h3>Restaurar portapapeles anterior</h3>
@@ -199,20 +258,159 @@ export function SettingsView({
               <div>
                 <div className="card-title">Modo Android nativo</div>
                 <div className="card-subtitle">
-                  TinyASR corre con aceleración ARM NEON/i8mm directamente en tu teléfono sin conexión.
+                  TinyASR corre con aceleración ARM NEON directamente en tu teléfono sin conexión.
                 </div>
               </div>
             </div>
           </div>
-          <p className="card-subtitle" style={{ lineHeight: 1.55 }}>
-            Mantén pulsada o toca la pastilla flotante inferior para dictar con transcripción en vivo.
-            Al terminar, el texto se copia automáticamente o puedes compartirlo a cualquier app. También
-            incluimos la plantilla de <strong>Teclado de Voz Android (IME)</strong> en{" "}
-            <span className="mono">android-ime/</span> para dictar directo en WhatsApp, Telegram o
-            cualquier campo de texto.
-          </p>
+
+          <div className="setting-row">
+            <div className="setting-meta">
+              <h3>Copiar automáticamente la transcripción</h3>
+              <p>Copia al portapapeles de Android cada dictado o audio transcrito al finalizar.</p>
+            </div>
+            <button
+              className={`toggle ${settings.auto_copy_transcript ? "on" : ""}`}
+              onClick={() =>
+                onUpdate({ auto_copy_transcript: !settings.auto_copy_transcript })
+              }
+            />
+          </div>
         </div>
       )}
+
+      {/* Speaker Diarization (All 3 Options) */}
+      <div className="card">
+        <div className="card-header">
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <Users size={16} />
+            <div>
+              <div className="card-title">Detección de hablantes (Sesiones y Audios)</div>
+              <div className="card-subtitle">
+                Elige cualquiera de las 3 opciones disponibles según tu dispositivo y privacidad.
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="setting-row">
+          <div className="setting-meta">
+            <h3>Motor de diarización predeterminado</h3>
+            <p>Puedes cambiarlo también al vuelo dentro de la pestaña Sesiones.</p>
+          </div>
+          <div className="segmented" style={{ flexWrap: "wrap" }}>
+            {(
+              [
+                ["neural_local", "1. Neural Local"],
+                ["lightweight_acoustic", "2. Ligero (0 MB)"],
+                ["external_api", "3. API Externa"],
+              ] as Array<[DiarizationMode, string]>
+            ).map(([mode, label]) => (
+              <button
+                key={mode}
+                className={settings.diarization_mode === mode ? "active" : ""}
+                onClick={() => onUpdate({ diarization_mode: mode })}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {!isMobile && (
+          <div className="setting-row">
+            <div className="setting-meta">
+              <h3>Capturar audio del sistema en llamadas (WASAPI Loopback)</h3>
+              <p>
+                Graba tu micrófono (<strong>Tú</strong>) y el audio de Zoom/Teams/Meet/WhatsApp por
+                separado en Windows 11, sin unir ningún bot.
+              </p>
+            </div>
+            <button
+              className={`toggle ${settings.capture_system_audio ? "on" : ""}`}
+              onClick={() =>
+                onUpdate({ capture_system_audio: !settings.capture_system_audio })
+              }
+            />
+          </div>
+        )}
+
+        <div className="setting-row">
+          <div className="setting-meta">
+            <h3>Máximo de hablantes a detectar</h3>
+            <p>Límite superior para el agrupamiento local (Opción 1 y Opción 2).</p>
+          </div>
+          <div className="segmented">
+            {[2, 4, 6, 8].map((n) => (
+              <button
+                key={n}
+                className={settings.diarization_max_speakers === n ? "active" : ""}
+                onClick={() => onUpdate({ diarization_max_speakers: n })}
+              >
+                {n}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {settings.diarization_mode === "external_api" && (
+          <div className="row-list" style={{ marginTop: 14 }}>
+            <div className="setting-row" style={{ paddingTop: 0 }}>
+              <div className="setting-meta">
+                <h3>Proveedor API externa (Opción 3)</h3>
+                <p>Deepgram Nova-2 con diarización o tu propio servidor HTTP/Pyannote.</p>
+              </div>
+              <div className="segmented">
+                {(
+                  [
+                    ["deepgram", "Deepgram"],
+                    ["custom_endpoint", "Endpoint propio"],
+                  ] as Array<[DiarizationApiProvider, string]>
+                ).map(([prov, label]) => (
+                  <button
+                    key={prov}
+                    className={settings.diarization_api.provider === prov ? "active" : ""}
+                    onClick={() =>
+                      updateDiarApi({
+                        provider: prov,
+                        endpoint:
+                          prov === "deepgram"
+                            ? "https://api.deepgram.com/v1/listen"
+                            : "http://localhost:8000/diarize",
+                      })
+                    }
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="form-grid-2">
+              <div>
+                <label className="stat-label">URL del Endpoint</label>
+                <input
+                  className="input mono"
+                  style={{ marginTop: 4 }}
+                  value={settings.diarization_api.endpoint}
+                  onChange={(e) => updateDiarApi({ endpoint: e.target.value })}
+                />
+              </div>
+              <div>
+                <label className="stat-label">API Key / Bearer Token</label>
+                <input
+                  type="password"
+                  className="input mono"
+                  style={{ marginTop: 4 }}
+                  placeholder="Token de acceso..."
+                  value={settings.diarization_api.api_key}
+                  onChange={(e) => updateDiarApi({ api_key: e.target.value })}
+                />
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
 
       {/* Microphone & TinyASR Engine */}
       <div className="card">

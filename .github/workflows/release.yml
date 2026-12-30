@@ -136,7 +136,7 @@ jobs:
             -name "*.dmg" -o \
             -name "*.deb" -o \
             -name "*.AppImage" \
-          \) -path "*/bundle/*" -exec cp {} release-assets/ \;
+          \) ! -name "linuxdeploy*" -path "*/bundle/*" -exec cp {} release-assets/ \;
           ls -lh release-assets/
           if [ -n "$(ls -A release-assets)" ]; then
             gh release upload "$TAG" release-assets/* --repo "${{ github.repository }}" --clobber

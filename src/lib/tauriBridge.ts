@@ -1,14 +1,18 @@
 import type {
   AudioDeviceInfo,
   AudioLevelEvent,
+  DiarizationMode,
   DictationStatusEvent,
   DownloadProgressEvent,
+  ExportedFileResult,
   HistoryItem,
   LlmConfig,
+  MeetingStatusEvent,
   ModelCatalogOverview,
   PartialTranscriptEvent,
   PipelineOutput,
   PlatformInfo,
+  SessionRecord,
   Settings,
   UsageStats,
   VocabularyData,
@@ -34,11 +38,13 @@ function emitMock<T>(event: string, payload: T) {
 
 // ────────────────────────── Browser Preview Fallback State ──────────────────────────
 let mockSettings: Settings = {
-  shortcut: "Alt+Space",
+  shortcut: "Ctrl+Shift+Space",
+  meeting_shortcut: "Ctrl+Shift+M",
   hotkey_mode: "smart",
   language: "es",
   fallback_language: "es",
   microphone: null,
+  capture_system_audio: true,
   pipeline_mode: "hybrid",
   remove_fillers: true,
   fix_repetitions: true,
@@ -48,6 +54,7 @@ let mockSettings: Settings = {
   beam_size: 4,
   threads: 4,
   paste_mode: "clipboard_paste",
+  auto_copy_transcript: true,
   restore_clipboard: true,
   restore_clipboard_delay_ms: 300,
   show_pill: true,
@@ -61,6 +68,15 @@ let mockSettings: Settings = {
     system_prompt:
       "Eres un editor de dictado por voz. Limpia muletillas, repeticiones y errores menores manteniendo intacto el significado y el idioma original.",
     timeout_ms: 6000,
+  },
+  diarization_mode: "lightweight_acoustic",
+  diarization_max_speakers: 6,
+  diarization_threshold: 0.62,
+  diarization_api: {
+    provider: "deepgram",
+    endpoint: "https://api.deepgram.com/v1/listen",
+    api_key: "",
+    timeout_ms: 45000,
   },
 };
 
@@ -110,6 +126,57 @@ let mockHistory: HistoryItem[] = [
   },
 ];
 
+let mockSessions: SessionRecord[] = [
+  {
+    id: "sess-1",
+    title: "Revisión de lanzamiento TinyFlow",
+    created_at: new Date(Date.now() - 1000 * 60 * 42).toISOString(),
+    source: "live_meeting",
+    file_name: null,
+    language: "es",
+    model_file: "en-es-it-pt.tzf",
+    duration_ms: 84000,
+    diarization_mode: "lightweight_acoustic",
+    diarization_note:
+      "Doble pista activa: Micrófono (Tú) + Audio del sistema (Llamada) · Diarización acústica local ligera",
+    speakers: [
+      { id: "you", name: "Tú", color: "#E85D3F" },
+      { id: "spk_1", name: "Hablante 1", color: "#2EA06C" },
+      { id: "spk_2", name: "Hablante 2", color: "#3B82F6" },
+    ],
+    segments: [
+      {
+        id: "seg-1",
+        speaker_id: "you",
+        speaker_name: "Tú",
+        start_sec: 3,
+        end_sec: 12,
+        text: "Revisemos cómo quedó el instalador de Windows 11 y la exportación de transcripciones con hablantes.",
+        channel: "mic",
+      },
+      {
+        id: "seg-2",
+        speaker_id: "spk_1",
+        speaker_name: "Hablante 1",
+        start_sec: 14,
+        end_sec: 27,
+        text: "Ya quedó listo el .exe en GitHub Releases y ahora también detecta los speakers tanto en llamadas como en archivos MP3 y WAV.",
+        channel: "system",
+      },
+      {
+        id: "seg-3",
+        speaker_id: "spk_2",
+        speaker_name: "Hablante 2",
+        start_sec: 29,
+        end_sec: 41,
+        text: "Buenísimo, así podemos exportar el archivo Markdown y pasárselo luego a nuestra IA para generar la minuta.",
+        channel: "system",
+      },
+    ],
+    word_count: 55,
+  },
+];
+
 let mockInstalled = new Set(["silero_vad", "tinylid", "tinypar", "en-es-it-pt", "en-ru-uk"]);
 
 function buildMockCatalog(): ModelCatalogOverview {
@@ -136,6 +203,15 @@ function buildMockCatalog(): ModelCatalogOverview {
       name: "TinyPar (Párrafos)",
       description: "División automática en párrafos y saltos de línea para dictados largos",
       size_mb: 0.7,
+      required: false,
+    },
+    {
+      id: "speaker_embed",
+      file: "speaker_embed.onnx",
+      name: "WeSpeaker ResNet34 (Hablantes)",
+      description:
+        "Modelo neural local de embeddings de voz para separar múltiples hablantes en reuniones y audios",
+      size_mb: 25.3,
       required: false,
     },
   ].map((c) => ({
@@ -191,22 +267,6 @@ function buildMockCatalog(): ModelCatalogOverview {
         { code: "zh-Hant", label: "中文 (繁體)" },
       ],
     },
-    {
-      id: "ja",
-      file: "ja.tzf",
-      name: "Japonés (Estándar, Hiragana, Katakana)",
-      size_mb: 37.0,
-      popular: true,
-      langs: [{ code: "ja", label: "日本語" }],
-    },
-    {
-      id: "ko",
-      file: "ko.tzf",
-      name: "Coreano",
-      size_mb: 36.0,
-      popular: true,
-      langs: [{ code: "ko", label: "한국어" }],
-    },
   ];
 
   const packs = rawPacks.map((p) => ({
@@ -225,15 +285,6 @@ function localPreviewCleanup(text: string): PipelineOutput {
   let out = text.trim();
   const steps: string[] = [];
   if (mockSettings.pipeline_mode === "hybrid" || mockSettings.apply_snippets_in_direct) {
-    for (const s of mockVocab.snippets) {
-      if (!s.enabled || !s.trigger.trim()) continue;
-      const re = new RegExp(`\\b${s.trigger.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "gi");
-      const next = out.replace(re, s.replacement);
-      if (next !== out) {
-        out = next;
-        steps.push("snippets");
-      }
-    }
     for (const d of mockVocab.dictionary) {
       if (!d.enabled || !d.term.trim()) continue;
       for (const alias of [...d.aliases, d.term]) {
@@ -244,6 +295,15 @@ function localPreviewCleanup(text: string): PipelineOutput {
           out = next;
           steps.push("dictionary");
         }
+      }
+    }
+    for (const s of mockVocab.snippets) {
+      if (!s.enabled || !s.trigger.trim()) continue;
+      const re = new RegExp(`\\b${s.trigger.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "gi");
+      const next = out.replace(re, s.replacement);
+      if (next !== out) {
+        out = next;
+        steps.push("snippets");
       }
     }
   }
@@ -268,7 +328,31 @@ function localPreviewCleanup(text: string): PipelineOutput {
   return { raw_text: text, final_text: out, llm_used: false, applied_steps: [...new Set(steps)] };
 }
 
+function formatMockSession(s: SessionRecord, format: string): string {
+  const hms = (sec: number) => {
+    const t = Math.max(0, Math.floor(sec));
+    const h = String(Math.floor(t / 3600)).padStart(2, "0");
+    const m = String(Math.floor((t % 3600) / 60)).padStart(2, "0");
+    const ss = String(t % 60).padStart(2, "0");
+    return `${h}:${m}:${ss}`;
+  };
+  if (format === "json") return JSON.stringify(s, null, 2);
+  if (format === "txt") {
+    return `${s.title}\n\n` + s.segments.map((x) => `[${hms(x.start_sec)}] ${x.speaker_name}: ${x.text}`).join("\n");
+  }
+  if (format === "srt") {
+    return s.segments
+      .map((x, i) => `${i + 1}\n${hms(x.start_sec)},000 --> ${hms(x.end_sec)},000\n${x.speaker_name}: ${x.text}\n`)
+      .join("\n");
+  }
+  return (
+    `# ${s.title}\n\n` +
+    s.segments.map((x) => `[${hms(x.start_sec)}] **${x.speaker_name}:** ${x.text}`).join("\n\n")
+  );
+}
+
 let mockWaveTimer: number | null = null;
+let mockMeetingTimer: number | null = null;
 
 async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   const { invoke } = await import("@tauri-apps/api/core");
@@ -299,11 +383,11 @@ export const api = {
   },
   async getSettings(): Promise<Settings> {
     if (isTauriRuntime()) return tauriInvoke("get_settings");
-    return { ...mockSettings };
+    return structuredClone(mockSettings);
   },
   async saveSettings(settings: Settings): Promise<Settings> {
     if (isTauriRuntime()) return tauriInvoke("save_settings", { settings });
-    mockSettings = { ...settings };
+    mockSettings = structuredClone(settings);
     emitMock("settings-updated", mockSettings);
     return mockSettings;
   },
@@ -355,9 +439,9 @@ export const api = {
         pct += 25;
         emitMock<DownloadProgressEvent>("model-download-progress", {
           id,
-          file: `${id}.tzf`,
-          downloaded_bytes: pct * 300_000,
-          total_bytes: 30_000_000,
+          file: `${id}.onnx`,
+          downloaded_bytes: pct * 250_000,
+          total_bytes: 25_000_000,
           stage: pct >= 100 ? "done" : pct >= 75 ? "extracting" : "downloading",
           error: null,
         });
@@ -443,15 +527,6 @@ export const api = {
       message: null,
       final_text: item.final_text,
     });
-    window.setTimeout(() => {
-      emitMock<DictationStatusEvent>("dictation-status", {
-        state: "idle",
-        mode: "manual",
-        language: item.language,
-        message: null,
-        final_text: null,
-      });
-    }, 1500);
   },
   async cancelDictation(): Promise<void> {
     if (isTauriRuntime()) return tauriInvoke("cancel_dictation");
@@ -471,6 +546,157 @@ export const api = {
     if (isTauriRuntime()) return tauriInvoke("get_dictation_status");
     return { state: "idle", mode: "manual", language: mockSettings.language, message: null, final_text: null };
   },
+
+  // ────────────────────── Sessions / Meetings / Audio Files ──────────────────────
+  async startMeetingSession(title?: string): Promise<void> {
+    if (isTauriRuntime()) return tauriInvoke("start_meeting_session", { title: title ?? null });
+    const started = Date.now();
+    emitMock<MeetingStatusEvent>("meeting-status", {
+      state: "recording",
+      title: title || "Sesión de prueba",
+      has_system_audio: true,
+      elapsed_ms: 0,
+      message: "Grabando Micrófono (Tú) + Audio del sistema",
+      session_id: null,
+    });
+    if (mockMeetingTimer) window.clearInterval(mockMeetingTimer);
+    mockMeetingTimer = window.setInterval(() => {
+      emitMock<MeetingStatusEvent>("meeting-status", {
+        state: "recording",
+        title: title || "Sesión de prueba",
+        has_system_audio: true,
+        elapsed_ms: Date.now() - started,
+        message: null,
+        session_id: null,
+      });
+    }, 1000);
+  },
+  async startMeetingPcmSession(title?: string): Promise<void> {
+    if (isTauriRuntime()) return tauriInvoke("start_meeting_pcm_session", { title: title ?? null });
+    return api.startMeetingSession(title);
+  },
+  async pushMeetingPcmChunk(samples: number[], sampleRate: number): Promise<void> {
+    if (isTauriRuntime()) return tauriInvoke("push_meeting_pcm_chunk", { samples, sampleRate });
+  },
+  async stopMeetingSession(): Promise<void> {
+    if (isTauriRuntime()) return tauriInvoke("stop_meeting_session");
+    if (mockMeetingTimer) {
+      window.clearInterval(mockMeetingTimer);
+      mockMeetingTimer = null;
+    }
+    const created: SessionRecord = {
+      ...mockSessions[0],
+      id: `sess-${Date.now()}`,
+      title: `Sesión ${new Date().toLocaleTimeString("es", { hour: "2-digit", minute: "2-digit" })}`,
+      created_at: new Date().toISOString(),
+    };
+    mockSessions = [created, ...mockSessions];
+    emitMock("session-completed", created);
+    emitMock<MeetingStatusEvent>("meeting-status", {
+      state: "done",
+      title: created.title,
+      has_system_audio: true,
+      elapsed_ms: created.duration_ms,
+      message: "Transcripción lista",
+      session_id: created.id,
+    });
+  },
+  async cancelMeetingSession(): Promise<void> {
+    if (isTauriRuntime()) return tauriInvoke("cancel_meeting_session");
+    if (mockMeetingTimer) {
+      window.clearInterval(mockMeetingTimer);
+      mockMeetingTimer = null;
+    }
+    emitMock<MeetingStatusEvent>("meeting-status", {
+      state: "idle",
+      title: "",
+      has_system_audio: false,
+      elapsed_ms: 0,
+      message: "Cancelado",
+      session_id: null,
+    });
+  },
+  async getMeetingStatus(): Promise<MeetingStatusEvent> {
+    if (isTauriRuntime()) return tauriInvoke("get_meeting_status");
+    return {
+      state: "idle",
+      title: "",
+      has_system_audio: false,
+      elapsed_ms: 0,
+      message: null,
+      session_id: null,
+    };
+  },
+  async transcribeAudioFile(
+    fileName: string,
+    audioBase64: string,
+    diarizationMode?: DiarizationMode,
+    language?: string
+  ): Promise<SessionRecord> {
+    if (isTauriRuntime()) {
+      return tauriInvoke("transcribe_audio_file", {
+        fileName,
+        audioBase64,
+        diarizationMode: diarizationMode ?? null,
+        language: language ?? null,
+      });
+    }
+    const rec: SessionRecord = {
+      ...mockSessions[0],
+      id: `file-${Date.now()}`,
+      title: fileName.replace(/\.[^.]+$/, ""),
+      source: "audio_file",
+      file_name: fileName,
+      created_at: new Date().toISOString(),
+      diarization_mode: diarizationMode ?? mockSettings.diarization_mode,
+    };
+    mockSessions = [rec, ...mockSessions];
+    return rec;
+  },
+  async listSessions(): Promise<SessionRecord[]> {
+    if (isTauriRuntime()) return tauriInvoke("list_sessions");
+    return structuredClone(mockSessions);
+  },
+  async renameSessionSpeaker(
+    sessionId: string,
+    speakerId: string,
+    newName: string
+  ): Promise<SessionRecord> {
+    if (isTauriRuntime()) {
+      return tauriInvoke("rename_session_speaker", { sessionId, speakerId, newName });
+    }
+    mockSessions = mockSessions.map((s) =>
+      s.id === sessionId
+        ? {
+            ...s,
+            speakers: s.speakers.map((sp) => (sp.id === speakerId ? { ...sp, name: newName } : sp)),
+            segments: s.segments.map((sg) =>
+              sg.speaker_id === speakerId ? { ...sg, speaker_name: newName } : sg
+            ),
+          }
+        : s
+    );
+    return mockSessions.find((s) => s.id === sessionId)!;
+  },
+  async renameSessionTitle(sessionId: string, newTitle: string): Promise<SessionRecord> {
+    if (isTauriRuntime()) return tauriInvoke("rename_session_title", { sessionId, newTitle });
+    mockSessions = mockSessions.map((s) => (s.id === sessionId ? { ...s, title: newTitle } : s));
+    return mockSessions.find((s) => s.id === sessionId)!;
+  },
+  async deleteSession(id: string): Promise<void> {
+    if (isTauriRuntime()) return tauriInvoke("delete_session", { id });
+    mockSessions = mockSessions.filter((s) => s.id !== id);
+  },
+  async exportSessionTranscript(sessionId: string, format: string): Promise<ExportedFileResult> {
+    if (isTauriRuntime()) return tauriInvoke("export_session_transcript", { sessionId, format });
+    const found = mockSessions.find((s) => s.id === sessionId)!;
+    return {
+      path: `transcripts/${found.title}.${format}`,
+      format,
+      content: formatMockSession(found, format),
+    };
+  },
+
   async previewPipeline(sampleText: string, language: string): Promise<PipelineOutput> {
     if (isTauriRuntime()) return tauriInvoke("preview_pipeline", { sampleText, language });
     return localPreviewCleanup(sampleText);
