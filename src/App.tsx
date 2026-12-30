@@ -563,7 +563,7 @@ function MainStudio() {
                 )}
 
                 <div className="dictate-controls">
-                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", maxWidth: "100%" }}>
                     {!isListening ? (
                       <button
                         className="btn btn-record"

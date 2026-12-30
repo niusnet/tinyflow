@@ -365,6 +365,7 @@ html.pill-mode #root {
   flex-direction: column;
   justify-content: space-between;
   gap: 14px;
+  overflow: hidden;
 }
 
 .dictate-live-text {
@@ -397,6 +398,8 @@ html.pill-mode #root {
   align-items: center;
   gap: 3px;
   height: 26px;
+  max-width: 100%;
+  flex-shrink: 0;
 }
 
 .waveform-inline span {
