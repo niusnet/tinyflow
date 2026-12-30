@@ -13,6 +13,7 @@ text = manifest_path.read_text(encoding="utf-8")
 
 permissions = [
     "android.permission.RECORD_AUDIO",
+    "android.permission.MODIFY_AUDIO_SETTINGS",
     "android.permission.INTERNET",
     "android.permission.VIBRATE",
 ]
@@ -22,11 +23,14 @@ for perm in permissions:
     if perm not in text:
         lines.append(f'    <uses-permission android:name="{perm}" />')
 
+if "android.hardware.microphone" not in text:
+    lines.append('    <uses-feature android:name="android.hardware.microphone" android:required="false" />')
+
 if lines:
     block = "\n".join(lines) + "\n\n    <application"
     text = text.replace("<application", block, 1)
     manifest_path.write_text(text, encoding="utf-8")
-    print(f"Added {len(lines)} permission(s) to {manifest_path}")
+    print(f"Added {len(lines)} permission/feature entry(ies) to {manifest_path}")
 else:
     print(f"All permissions already present in {manifest_path}")
 

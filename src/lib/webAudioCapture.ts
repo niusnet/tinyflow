@@ -28,9 +28,19 @@ export class WebAudioStreamer {
       video: false,
     });
 
-    const ctx = new AudioContext({ sampleRate: 16000 });
+    let ctx: AudioContext;
+    try {
+      ctx = new AudioContext({ sampleRate: 16000 });
+    } catch {
+      ctx = new AudioContext();
+    }
+    if (ctx.state === "suspended") {
+      await ctx.resume();
+    }
     const source = ctx.createMediaStreamSource(stream);
     const processor = ctx.createScriptProcessor(4096, 1, 1);
+    const silentSink = ctx.createGain();
+    silentSink.gain.value = 0;
 
     this.stream = stream;
     this.ctx = ctx;
@@ -51,7 +61,8 @@ export class WebAudioStreamer {
     };
 
     source.connect(processor);
-    processor.connect(ctx.destination);
+    processor.connect(silentSink);
+    silentSink.connect(ctx.destination);
   }
 
   async stop(): Promise<void> {
