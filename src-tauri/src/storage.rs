@@ -39,6 +39,8 @@ pub enum PasteMode {
 #[serde(rename_all = "snake_case")]
 pub enum LlmProvider {
     None,
+    /// Built-in 100% offline GGUF LLM via pure-Rust Candle (works on Windows 11 & Android without Ollama)
+    EmbeddedLocal,
     Ollama,
     OpenAiCompatible,
 }
@@ -194,6 +196,12 @@ pub struct Settings {
     pub sound_cues: bool,
     pub theme: String,
     pub llm: LlmConfig,
+    /// Active embedded GGUF LLM model id (e.g. "qwen2.5-0.5b-q4", "qwen2.5-1.5b-q4", "llama-3.2-1b-q4")
+    pub active_local_llm_id: Option<String>,
+    /// Automatically run the default AI template after every finished meeting or audio file upload
+    pub auto_process_sessions: bool,
+    /// Default template id for automatic or quick session processing
+    pub default_session_template: String,
     pub diarization_mode: DiarizationMode,
     pub diarization_max_speakers: usize,
     pub diarization_threshold: f32,
@@ -242,6 +250,9 @@ impl Default for Settings {
             sound_cues: true,
             theme: "dark".to_string(),
             llm: LlmConfig::default(),
+            active_local_llm_id: None,
+            auto_process_sessions: false,
+            default_session_template: "executive_minutes".to_string(),
             diarization_mode: DiarizationMode::LightweightAcoustic,
             diarization_max_speakers: 6,
             diarization_threshold: 0.62,
@@ -348,6 +359,18 @@ pub struct SpeakerSegment {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionAnalysis {
+    pub id: String,
+    pub template_id: String,
+    pub template_name: String,
+    pub prompt_used: String,
+    pub output_markdown: String,
+    pub provider_label: String,
+    pub model_name: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionRecord {
     pub id: String,
     pub title: String,
@@ -363,6 +386,8 @@ pub struct SessionRecord {
     pub speakers: Vec<SpeakerProfile>,
     pub segments: Vec<SpeakerSegment>,
     pub word_count: usize,
+    #[serde(default)]
+    pub analyses: Vec<SessionAnalysis>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

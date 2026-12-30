@@ -1,4 +1,5 @@
 import type {
+  AiTemplateSpec,
   AsrEngineKind,
   AudioDeviceInfo,
   AudioLevelEvent,
@@ -12,6 +13,8 @@ import type {
   HfSearchHit,
   HistoryItem,
   LlmConfig,
+  LlmProvider,
+  LocalLlmStatus,
   MeetingStatusEvent,
   ModelCatalogOverview,
   PartialTranscriptEvent,
@@ -78,6 +81,9 @@ let mockSettings: Settings = {
       "Eres un editor de dictado por voz. Limpia muletillas, repeticiones y errores menores manteniendo intacto el significado y el idioma original.",
     timeout_ms: 6000,
   },
+  active_local_llm_id: null,
+  auto_process_sessions: false,
+  default_session_template: "executive_minutes",
   diarization_mode: "lightweight_acoustic",
   diarization_max_speakers: 6,
   diarization_threshold: 0.62,
@@ -892,6 +898,183 @@ export const api = {
       format,
       content: formatMockSession(found, format),
     };
+  },
+  async listLocalLlms(): Promise<LocalLlmStatus[]> {
+    if (isTauriRuntime()) return tauriInvoke("list_local_llms");
+    const items = [
+      {
+        id: "qwen2.5-0.5b-q4",
+        name: "Qwen 2.5 · 0.5B Instruct (Q4_K_M)",
+        description: "Ultra-ligero y rápido para resúmenes cortos y puntos clave. Funciona incluso en Android.",
+        repo_id: "Qwen/Qwen2.5-0.5B-Instruct-GGUF",
+        gguf_path: "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+        tokenizer_repo_id: "Qwen/Qwen2.5-0.5B-Instruct",
+        tokenizer_path: "tokenizer.json",
+        arch: "qwen2" as const,
+        quantization: "Q4_K_M",
+        size_mb: 475,
+        recommended_for: "Android y PC rápidos",
+      },
+      {
+        id: "llama-3.2-1b-q4",
+        name: "Llama 3.2 · 1B Instruct (Q4_K_M)",
+        description: "Redacción fluida en español e inglés para minutas, correos y tareas offline.",
+        repo_id: "bartowski/Llama-3.2-1B-Instruct-GGUF",
+        gguf_path: "Llama-3.2-1B-Instruct-Q4_K_M.gguf",
+        tokenizer_repo_id: "unsloth/Llama-3.2-1B-Instruct",
+        tokenizer_path: "tokenizer.json",
+        arch: "llama3" as const,
+        quantization: "Q4_K_M",
+        size_mb: 786,
+        recommended_for: "Balance PC / Android gama alta",
+      },
+      {
+        id: "qwen2.5-1.5b-q4",
+        name: "Qwen 2.5 · 1.5B Instruct (Q4_K_M)",
+        description: "Excelente comprensión en español para minutas ejecutivas, tareas por hablante y Q&A.",
+        repo_id: "Qwen/Qwen2.5-1.5B-Instruct-GGUF",
+        gguf_path: "qwen2.5-1.5b-instruct-q4_k_m.gguf",
+        tokenizer_repo_id: "Qwen/Qwen2.5-1.5B-Instruct",
+        tokenizer_path: "tokenizer.json",
+        arch: "qwen2" as const,
+        quantization: "Q4_K_M",
+        size_mb: 1072,
+        recommended_for: "Recomendado en Windows 11 / PC",
+      },
+    ];
+    return items.map((model) => ({
+      model,
+      installed: mockInstalled.has(model.id),
+      size_on_disk_bytes: mockInstalled.has(model.id) ? Math.round(model.size_mb * 1024 * 1024) : 0,
+      active: mockSettings.active_local_llm_id === model.id,
+    }));
+  },
+  async downloadLocalLlm(id: string): Promise<void> {
+    if (isTauriRuntime()) return tauriInvoke("download_local_llm", { id });
+    await api.downloadModel(id);
+  },
+  async deleteLocalLlm(id: string): Promise<void> {
+    if (isTauriRuntime()) return tauriInvoke("delete_local_llm", { id });
+    mockInstalled.delete(id);
+    if (mockSettings.active_local_llm_id === id) {
+      mockSettings = { ...mockSettings, active_local_llm_id: null };
+    }
+  },
+  async selectLocalLlm(id: string): Promise<Settings> {
+    if (isTauriRuntime()) return tauriInvoke("select_local_llm", { id });
+    mockSettings = {
+      ...mockSettings,
+      active_local_llm_id: id,
+      llm: { ...mockSettings.llm, provider: "embedded_local" },
+    };
+    return { ...mockSettings };
+  },
+  async listAiTemplates(): Promise<AiTemplateSpec[]> {
+    if (isTauriRuntime()) return tauriInvoke("list_ai_templates");
+    return [
+      {
+        id: "executive_minutes",
+        name: "Minuta ejecutiva",
+        description: "Resumen claro, temas tratados, decisiones y aportes por hablante.",
+        system_prompt: "",
+        user_instruction: "Genera una minuta ejecutiva estructurada.",
+      },
+      {
+        id: "action_items",
+        name: "Tareas y acuerdos",
+        description: "Checklist de tareas con responsable y plazo.",
+        system_prompt: "",
+        user_instruction: "Extrae las tareas y responsables en formato checklist.",
+      },
+      {
+        id: "key_bullets",
+        name: "Puntos clave (compartir)",
+        description: "5–8 viñetas cortas listas para WhatsApp, Slack o correo.",
+        system_prompt: "",
+        user_instruction: "Resume en 5 a 8 puntos clave.",
+      },
+      {
+        id: "clean_article",
+        name: "Redacción limpia",
+        description: "Reescribe el audio en texto fluido sin muletillas.",
+        system_prompt: "",
+        user_instruction: "Convierte esta transcripción en texto redactado limpio.",
+      },
+      {
+        id: "study_notes",
+        name: "Notas de estudio",
+        description: "Conceptos clave, citas y preguntas de repaso.",
+        system_prompt: "",
+        user_instruction: "Organiza en notas de estudio estructuradas.",
+      },
+      {
+        id: "custom",
+        name: "Pregunta libre / Prompt",
+        description: "Pregunta cualquier cosa o da una instrucción personalizada.",
+        system_prompt: "",
+        user_instruction: "",
+      },
+    ];
+  },
+  async buildSessionAiPrompt(
+    sessionId: string,
+    templateId: string,
+    customPrompt?: string
+  ): Promise<string> {
+    if (isTauriRuntime()) {
+      return tauriInvoke("build_session_ai_prompt", {
+        sessionId,
+        templateId,
+        customPrompt: customPrompt ?? null,
+      });
+    }
+    const found = mockSessions.find((s) => s.id === sessionId);
+    const body = found ? formatMockSession(found, "txt") : "";
+    return `${customPrompt?.trim() || "Resume esta transcripción con decisiones y tareas por hablante:"}\n\n${body}`;
+  },
+  async processSessionAi(
+    sessionId: string,
+    templateId: string,
+    customPrompt?: string,
+    providerOverride?: LlmProvider | null
+  ): Promise<SessionRecord> {
+    if (isTauriRuntime()) {
+      return tauriInvoke("process_session_ai", {
+        sessionId,
+        templateId,
+        customPrompt: customPrompt ?? null,
+        providerOverride: providerOverride ?? null,
+      });
+    }
+    const found = mockSessions.find((s) => s.id === sessionId)!;
+    const analysis = {
+      id: `an-${Date.now()}`,
+      template_id: templateId,
+      template_name: templateId === "action_items" ? "Tareas y acuerdos" : "Minuta ejecutiva",
+      prompt_used: customPrompt || templateId,
+      output_markdown:
+        "### Resumen (Vista previa)\n- Se revisó el avance de TinyFlow multiplataforma.\n- **Tareas:**\n  - [ ] **Tú**: Probar actualización Android y Windows 11.\n  - [ ] **Hablante 1**: Compartir minuta Markdown con el equipo.",
+      provider_label: "IA Local (Vista previa)",
+      model_name: mockSettings.active_local_llm_id || mockSettings.llm.model,
+      created_at: new Date().toISOString(),
+    };
+    const updated: SessionRecord = {
+      ...found,
+      analyses: [analysis, ...(found.analyses ?? [])],
+    };
+    mockSessions = mockSessions.map((s) => (s.id === sessionId ? updated : s));
+    return updated;
+  },
+  async deleteSessionAnalysis(sessionId: string, analysisId: string): Promise<SessionRecord> {
+    if (isTauriRuntime()) {
+      return tauriInvoke("delete_session_analysis", { sessionId, analysisId });
+    }
+    mockSessions = mockSessions.map((s) =>
+      s.id === sessionId
+        ? { ...s, analyses: (s.analyses ?? []).filter((a) => a.id !== analysisId) }
+        : s
+    );
+    return mockSessions.find((s) => s.id === sessionId)!;
   },
 
   async previewPipeline(sampleText: string, language: string): Promise<PipelineOutput> {

@@ -161,13 +161,17 @@ export function PipelineView({ settings, onUpdate }: PipelineViewProps) {
 
           <div className="setting-row">
             <div className="setting-meta">
-              <h3>Proveedor LLM</h3>
-              <p>Usa Ollama 100% local en tu equipo o cualquier API compatible con OpenAI/Gemini.</p>
+              <h3>Proveedor de IA (Dictado y Sesiones)</h3>
+              <p>
+                Usa el <strong>LLM Local embebido</strong> (100% offline sin Ollama, en PC y Android),{" "}
+                <strong>Ollama</strong> o cualquier <strong>API compatible con OpenAI/Gemini/Groq</strong>.
+              </p>
             </div>
-            <div className="segmented">
+            <div className="segmented" style={{ flexWrap: "wrap" }}>
               {(
                 [
                   ["none", "Desactivado"],
+                  ["embedded_local", "IA Local (GGUF)"],
                   ["ollama", "Ollama local"],
                   ["open_ai_compatible", "API externa"],
                 ] as Array<[LlmProvider, string]>
@@ -199,7 +203,24 @@ export function PipelineView({ settings, onUpdate }: PipelineViewProps) {
             </div>
           </div>
 
-          {settings.llm.provider !== "none" && (
+          {settings.llm.provider === "embedded_local" && (
+            <div className="banner-notice" style={{ marginTop: 12 }}>
+              <div>
+                <strong>IA Local embebida activa (Rust puro · Candle GGUF)</strong>
+                <div className="card-subtitle" style={{ marginTop: 2 }}>
+                  Modelo seleccionado:{" "}
+                  <span className="mono">
+                    {settings.active_local_llm_id || "Ninguno todavía"}
+                  </span>
+                  . Descarga o cambia entre <strong>Qwen 2.5 (0.5B / 1.5B)</strong> y{" "}
+                  <strong>Llama 3.2 (1B)</strong> en <strong>Idiomas y Modelos → IA Local (GGUF)</strong>.
+                </div>
+              </div>
+            </div>
+          )}
+
+          {(settings.llm.provider === "ollama" ||
+            settings.llm.provider === "open_ai_compatible") && (
             <div className="row-list" style={{ marginTop: 14 }}>
               <div className="form-grid-2">
                 <div>
@@ -257,6 +278,42 @@ export function PipelineView({ settings, onUpdate }: PipelineViewProps) {
                   </span>
                 )}
               </div>
+            </div>
+          )}
+
+          <div className="setting-row" style={{ marginTop: 14 }}>
+            <div className="setting-meta">
+              <h3>Auto-procesar sesiones al terminar</h3>
+              <p>
+                Al detener una reunión o subir un audio, genera automáticamente tu plantilla
+                favorita y la incluye en el Markdown exportado.
+              </p>
+            </div>
+            <button
+              className={`toggle ${settings.auto_process_sessions ? "on" : ""}`}
+              aria-pressed={settings.auto_process_sessions}
+              onClick={() => onUpdate({ auto_process_sessions: !settings.auto_process_sessions })}
+            />
+          </div>
+
+          {settings.auto_process_sessions && (
+            <div className="setting-row">
+              <div className="setting-meta">
+                <h3>Plantilla automática por defecto</h3>
+                <p>Formato que se generará automáticamente tras cada sesión.</p>
+              </div>
+              <select
+                className="select"
+                style={{ width: 220 }}
+                value={settings.default_session_template}
+                onChange={(e) => onUpdate({ default_session_template: e.target.value })}
+              >
+                <option value="executive_minutes">Minuta ejecutiva</option>
+                <option value="action_items">Tareas y acuerdos</option>
+                <option value="key_bullets">Puntos clave (compartir)</option>
+                <option value="clean_article">Redacción limpia</option>
+                <option value="study_notes">Notas de estudio</option>
+              </select>
             </div>
           )}
         </div>

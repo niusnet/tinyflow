@@ -9,6 +9,7 @@ import {
   Pencil,
   Radio,
   Share2,
+  Sparkles,
   Square,
   Trash2,
   Upload,
@@ -17,11 +18,15 @@ import {
 } from "lucide-react";
 import { api, isTauriRuntime, listenEvent } from "../lib/tauriBridge";
 import type {
+  AiTemplateSpec,
   AudioDeviceInfo,
   AudioLevelEvent,
   DiarizationMode,
+  LlmProvider,
+  LocalLlmStatus,
   MeetingStatusEvent,
   ModelCatalogOverview,
+  SessionAnalysis,
   SessionAudioSource,
   SessionRecord,
   Settings,
@@ -31,11 +36,14 @@ import { WebAudioStreamer } from "../lib/webAudioCapture";
 interface SessionsViewProps {
   settings: Settings;
   catalog: ModelCatalogOverview | null;
+  localLlms: LocalLlmStatus[];
   inputDevices: AudioDeviceInfo[];
   outputDevices: AudioDeviceInfo[];
   isMobile: boolean;
   onUpdateSettings: (patch: Partial<Settings>) => void;
   onDownloadModel: (id: string) => void;
+  onOpenLocalLlmCatalog: () => void;
+  onOpenPipelineSettings: () => void;
 }
 
 function formatClock(ms: number): string {
@@ -64,9 +72,21 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
 }
 
 function sessionToMarkdown(session: SessionRecord): string {
-  const header = `# ${session.title}\n\n- Idioma: ${session.language.toUpperCase()} · Duración: ${formatClock(session.duration_ms)} · Palabras: ${session.word_count}\n\n---\n\n`;
+  const header = `# ${session.title}\n\n- Idioma: ${session.language.toUpperCase()} · Duración: ${formatClock(session.duration_ms)} · Palabras: ${session.word_count}\n\n`;
+  const analysesBlock =
+    session.analyses && session.analyses.length > 0
+      ? `## Análisis con IA\n\n` +
+        session.analyses
+          .map(
+            (a) =>
+              `### ${a.template_name}\n*${a.provider_label} · ${a.model_name}*\n\n${a.output_markdown}`
+          )
+          .join("\n\n---\n\n") +
+        "\n\n---\n\n## Transcripción completa\n\n"
+      : "---\n\n";
   return (
     header +
+    analysesBlock +
     session.segments
       .map((seg) => `[${formatSec(seg.start_sec)}] **${seg.speaker_name}:** ${seg.text}`)
       .join("\n\n")
@@ -91,11 +111,14 @@ const DIARIZATION_LABELS: Record<DiarizationMode, { title: string; desc: string 
 export function SessionsView({
   settings,
   catalog,
+  localLlms,
   inputDevices,
   outputDevices,
   isMobile,
   onUpdateSettings,
   onDownloadModel,
+  onOpenLocalLlmCatalog,
+  onOpenPipelineSettings,
 }: SessionsViewProps) {
   const [sessions, setSessions] = useState<SessionRecord[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -115,6 +138,20 @@ export function SessionsView({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [editingSpeaker, setEditingSpeaker] = useState<{ id: string; name: string } | null>(null);
 
+  // AI Processing Studio state
+  const [aiTemplates, setAiTemplates] = useState<AiTemplateSpec[]>([]);
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string>(
+    settings.default_session_template || "executive_minutes"
+  );
+  const [aiProvider, setAiProvider] = useState<LlmProvider>(() =>
+    settings.llm.provider !== "none" ? settings.llm.provider : "embedded_local"
+  );
+  const [customPrompt, setCustomPrompt] = useState("");
+  const [processingAi, setProcessingAi] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [copiedPrompt, setCopiedPrompt] = useState(false);
+  const [copiedAnalysisId, setCopiedAnalysisId] = useState<string | null>(null);
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const streamerRef = useRef<WebAudioStreamer | null>(null);
 
@@ -128,8 +165,9 @@ export function SessionsView({
     let unlisteners: Array<() => void> = [];
     void (async () => {
       await loadSessions();
-      const st = await api.getMeetingStatus();
+      const [st, tpls] = await Promise.all([api.getMeetingStatus(), api.listAiTemplates()]);
       setMeetingStatus(st);
+      setAiTemplates(tpls);
 
       const u1 = await listenEvent<MeetingStatusEvent>("meeting-status", (ev) => {
         setMeetingStatus(ev);
@@ -159,9 +197,73 @@ export function SessionsView({
   const neuralInstalled = Boolean(
     catalog?.core.some((c) => c.id === "speaker_embed" && c.installed)
   );
+  const hasInstalledLocalLlm = localLlms.some((m) => m.installed);
+  const activeLocalLlm =
+    localLlms.find((m) => m.active && m.installed) ?? localLlms.find((m) => m.installed) ?? null;
   const selected = sessions.find((s) => s.id === selectedId) ?? sessions[0] ?? null;
   const isRecording = meetingStatus.state === "recording";
   const isProcessing = meetingStatus.state === "processing";
+  const activeTemplate =
+    aiTemplates.find((t) => t.id === selectedTemplateId) ?? aiTemplates[0] ?? null;
+
+  const handleRunAi = async () => {
+    if (!selected) return;
+    if (selectedTemplateId === "custom" && !customPrompt.trim()) {
+      setAiError("Escribe una pregunta o instrucción personalizada antes de procesar.");
+      return;
+    }
+    setAiError(null);
+    setProcessingAi(true);
+    try {
+      const updated = await api.processSessionAi(
+        selected.id,
+        selectedTemplateId,
+        customPrompt.trim() || undefined,
+        aiProvider
+      );
+      setSessions((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+    } catch (e) {
+      setAiError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setProcessingAi(false);
+    }
+  };
+
+  const handleCopyReadyPrompt = async () => {
+    if (!selected) return;
+    setAiError(null);
+    try {
+      const ready = await api.buildSessionAiPrompt(
+        selected.id,
+        selectedTemplateId,
+        customPrompt.trim() || undefined
+      );
+      await api.copyText(ready);
+      setCopiedPrompt(true);
+      window.setTimeout(() => setCopiedPrompt(false), 1800);
+    } catch (e) {
+      setAiError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleCopyAnalysis = async (analysis: SessionAnalysis) => {
+    await api.copyText(analysis.output_markdown);
+    setCopiedAnalysisId(analysis.id);
+    window.setTimeout(
+      () => setCopiedAnalysisId((cur) => (cur === analysis.id ? null : cur)),
+      1600
+    );
+  };
+
+  const handleDeleteAnalysis = async (analysisId: string) => {
+    if (!selected) return;
+    try {
+      const updated = await api.deleteSessionAnalysis(selected.id, analysisId);
+      setSessions((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+    } catch (e) {
+      setAiError(e instanceof Error ? e.message : String(e));
+    }
+  };
 
   const handleStartMeeting = async () => {
     setUploadError(null);
@@ -566,6 +668,9 @@ export function SessionsView({
                     <span className="tag mono">{s.language.toUpperCase()}</span>
                     <span className="tag mono">{formatClock(s.duration_ms)}</span>
                     <span className="tag mono">{s.speakers.length} spk</span>
+                    {s.analyses && s.analyses.length > 0 && (
+                      <span className="tag installed mono">IA · {s.analyses.length}</span>
+                    )}
                   </div>
                 </button>
               ))}
@@ -689,6 +794,227 @@ export function SessionsView({
                     <FileText size={12} />.{fmt.toUpperCase()}
                   </button>
                 ))}
+              </div>
+
+              {/* AI Processing Studio */}
+              <div
+                className="dictate-stage"
+                style={{
+                  minHeight: "auto",
+                  gap: 12,
+                  padding: 14,
+                  borderColor: "var(--border-strong)",
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
+                    <Sparkles size={15} style={{ color: "var(--accent-teal)" }} />
+                    <span className="card-title">Procesar transcript con IA</span>
+                  </div>
+
+                  <div className="segmented">
+                    {(
+                      [
+                        ["embedded_local", "IA Local (GGUF)"],
+                        ["ollama", "Ollama"],
+                        ["open_ai_compatible", "API externa"],
+                      ] as Array<[LlmProvider, string]>
+                    ).map(([prov, label]) => (
+                      <button
+                        key={prov}
+                        className={aiProvider === prov ? "active" : ""}
+                        onClick={() => {
+                          setAiProvider(prov);
+                          setAiError(null);
+                        }}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Provider Readiness Hint */}
+                {aiProvider === "embedded_local" && !hasInstalledLocalLlm && (
+                  <div className="banner-notice" style={{ margin: 0 }}>
+                    <span>
+                      Para procesar 100% offline sin instalar nada externo, descarga{" "}
+                      <strong>Qwen 2.5 (0.5B o 1.5B)</strong> o <strong>Llama 3.2 (1B)</strong> en
+                      Modelos → IA Local (GGUF). Mientras tanto puedes usar{" "}
+                      <strong>Copiar con prompt listo</strong>.
+                    </span>
+                    <button className="btn btn-sm btn-primary" onClick={onOpenLocalLlmCatalog}>
+                      <Download size={13} />
+                      Descargar modelo IA
+                    </button>
+                  </div>
+                )}
+
+                {aiProvider === "embedded_local" && activeLocalLlm && (
+                  <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                    Modelo local activo:{" "}
+                    <strong className="mono">{activeLocalLlm.model.name}</strong> (100% offline ·
+                    Map-Reduce automático para sesiones largas)
+                  </div>
+                )}
+
+                {aiProvider === "open_ai_compatible" && !settings.llm.api_key && (
+                  <div className="banner-notice" style={{ margin: 0 }}>
+                    <span>
+                      Configura tu endpoint y API key (OpenAI, Gemini, Groq, DeepSeek u OpenRouter)
+                      en la pestaña <strong>Limpieza</strong>.
+                    </span>
+                    <button className="btn btn-sm" onClick={onOpenPipelineSettings}>
+                      Configurar API
+                    </button>
+                  </div>
+                )}
+
+                {/* Template Chips */}
+                <div className="lang-chips">
+                  {aiTemplates.map((tpl) => (
+                    <button
+                      key={tpl.id}
+                      className={`btn btn-sm ${selectedTemplateId === tpl.id ? "btn-primary" : ""}`}
+                      onClick={() => {
+                        setSelectedTemplateId(tpl.id);
+                        setAiError(null);
+                      }}
+                    >
+                      {tpl.name}
+                    </button>
+                  ))}
+                </div>
+
+                {activeTemplate && (
+                  <div className="card-subtitle" style={{ marginTop: -4 }}>
+                    {activeTemplate.description}
+                  </div>
+                )}
+
+                {/* Custom prompt / Q&A + Run & Copy Ready Prompt */}
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <input
+                    className="input"
+                    style={{ flex: 1, minWidth: 210 }}
+                    placeholder={
+                      selectedTemplateId === "custom"
+                        ? "Pregunta algo sobre esta sesión o da una instrucción..."
+                        : "Instrucción extra opcional (ej. enfócate en fechas y responsables)..."
+                    }
+                    value={customPrompt}
+                    onChange={(e) => setCustomPrompt(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !processingAi) void handleRunAi();
+                    }}
+                  />
+                  <button
+                    className="btn btn-primary btn-sm"
+                    disabled={processingAi}
+                    onClick={() => void handleRunAi()}
+                  >
+                    <Sparkles size={13} />
+                    {processingAi ? "Procesando con IA..." : "Procesar con IA"}
+                  </button>
+                  <button
+                    className="btn btn-sm"
+                    title="Copia la plantilla + el transcript completo para pegarlo directo en Gemini, ChatGPT o Claude sin configurar nada"
+                    onClick={() => void handleCopyReadyPrompt()}
+                  >
+                    {copiedPrompt ? (
+                      <Check size={13} color="var(--accent-ready)" />
+                    ) : (
+                      <Copy size={13} />
+                    )}
+                    {copiedPrompt ? "Prompt copiado" : "Copiar con prompt listo"}
+                  </button>
+                </div>
+
+                {aiError && (
+                  <div style={{ fontSize: 12.5, color: "var(--accent-rec)" }}>{aiError}</div>
+                )}
+
+                {/* Saved AI Analyses */}
+                {selected.analyses && selected.analyses.length > 0 && (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 10, marginTop: 4 }}>
+                    <div className="stat-label">
+                      Resultados generados ({selected.analyses.length}) — incluidos al exportar .MD
+                    </div>
+                    {selected.analyses.map((analysis) => (
+                      <div
+                        key={analysis.id}
+                        style={{
+                          padding: 12,
+                          borderRadius: 10,
+                          border: "1px solid var(--border-subtle)",
+                          background: "var(--bg-surface)",
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: 8,
+                        }}
+                      >
+                        <div
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 8,
+                            flexWrap: "wrap",
+                          }}
+                        >
+                          <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                            <strong style={{ fontSize: 13 }}>{analysis.template_name}</strong>
+                            <span className="tag mono" style={{ fontSize: 10.5 }}>
+                              {analysis.provider_label}
+                            </span>
+                            <span className="tag mono" style={{ fontSize: 10.5 }}>
+                              {analysis.model_name}
+                            </span>
+                          </div>
+                          <div style={{ display: "flex", gap: 4 }}>
+                            <button
+                              className="btn btn-sm btn-ghost"
+                              onClick={() => void handleCopyAnalysis(analysis)}
+                            >
+                              {copiedAnalysisId === analysis.id ? (
+                                <Check size={12} color="var(--accent-ready)" />
+                              ) : (
+                                <Copy size={12} />
+                              )}
+                              {copiedAnalysisId === analysis.id ? "Copiado" : "Copiar"}
+                            </button>
+                            <button
+                              className="btn btn-sm btn-ghost"
+                              title="Eliminar análisis"
+                              onClick={() => void handleDeleteAnalysis(analysis.id)}
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          </div>
+                        </div>
+                        <div
+                          style={{
+                            whiteSpace: "pre-wrap",
+                            fontSize: 13,
+                            lineHeight: 1.55,
+                            color: "var(--text-primary)",
+                            wordBreak: "break-word",
+                          }}
+                        >
+                          {analysis.output_markdown}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* Speaker-Attributed Transcript Timeline */}

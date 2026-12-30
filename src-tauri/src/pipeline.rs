@@ -366,7 +366,7 @@ pub async fn refine_with_llm(
     language: &str,
     config: &LlmConfig,
 ) -> Result<String, String> {
-    if config.provider == LlmProvider::None {
+    if matches!(config.provider, LlmProvider::None | LlmProvider::EmbeddedLocal) {
         return Ok(text.to_string());
     }
 
@@ -385,7 +385,7 @@ pub async fn refine_with_llm(
     );
 
     match config.provider {
-        LlmProvider::None => Ok(text.to_string()),
+        LlmProvider::None | LlmProvider::EmbeddedLocal => Ok(text.to_string()),
         LlmProvider::Ollama => {
             let url = format!("{}/api/chat", safe_endpoint.trim_end_matches('/'));
             let body = serde_json::json!({

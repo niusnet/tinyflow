@@ -24,6 +24,7 @@ import type {
   DownloadProgressEvent,
   HfModelStatus,
   HistoryItem,
+  LocalLlmStatus,
   ModelCatalogOverview,
   PartialTranscriptEvent,
   PlatformInfo,
@@ -31,6 +32,7 @@ import type {
   UsageStats,
   VocabularyData,
 } from "./lib/types";
+import type { ModelsEngineTab } from "./components/ModelsView";
 import { WebAudioStreamer } from "./lib/webAudioCapture";
 
 const HistoryView = lazy(() =>
@@ -103,6 +105,8 @@ function MainStudio() {
   });
   const [catalog, setCatalog] = useState<ModelCatalogOverview | null>(null);
   const [hfModels, setHfModels] = useState<HfModelStatus[]>([]);
+  const [localLlms, setLocalLlms] = useState<LocalLlmStatus[]>([]);
+  const [modelsInitialTab, setModelsInitialTab] = useState<ModelsEngineTab | undefined>(undefined);
   const [devices, setDevices] = useState<AudioDeviceInfo[]>([]);
   const [outputDevices, setOutputDevices] = useState<AudioDeviceInfo[]>([]);
   const [downloads, setDownloads] = useState<Record<string, DownloadProgressEvent>>({});
@@ -124,6 +128,9 @@ function MainStudio() {
 
   useEffect(() => {
     mainRef.current?.scrollTo({ top: 0 });
+    if (tab !== "models") {
+      setModelsInitialTab(undefined);
+    }
   }, [tab]);
 
   const refreshHistoryAndStats = useCallback(async () => {
@@ -133,27 +140,34 @@ function MainStudio() {
   }, []);
 
   const refreshCatalog = useCallback(async () => {
-    const [cat, hf] = await Promise.all([api.listModels(), api.listHfModels()]);
+    const [cat, hf, llms] = await Promise.all([
+      api.listModels(),
+      api.listHfModels(),
+      api.listLocalLlms(),
+    ]);
     setCatalog(cat);
     setHfModels(hf);
+    setLocalLlms(llms);
   }, []);
 
   useEffect(() => {
     let unlisteners: Array<() => void> = [];
 
     void (async () => {
-      const [plat, cfg, vocab, hist, st, cat, hf, devs, outDevs, curStatus] = await Promise.all([
-        api.getPlatformInfo(),
-        api.getSettings(),
-        api.getVocabulary(),
-        api.getHistory(),
-        api.getStats(),
-        api.listModels(),
-        api.listHfModels(),
-        api.listAudioDevices(),
-        api.listOutputAudioDevices(),
-        api.getDictationStatus(),
-      ]);
+      const [plat, cfg, vocab, hist, st, cat, hf, llms, devs, outDevs, curStatus] =
+        await Promise.all([
+          api.getPlatformInfo(),
+          api.getSettings(),
+          api.getVocabulary(),
+          api.getHistory(),
+          api.getStats(),
+          api.listModels(),
+          api.listHfModels(),
+          api.listLocalLlms(),
+          api.listAudioDevices(),
+          api.listOutputAudioDevices(),
+          api.getDictationStatus(),
+        ]);
       setPlatform(plat);
       setSettings(cfg);
       setVocabulary(vocab);
@@ -161,6 +175,7 @@ function MainStudio() {
       setStats(st);
       setCatalog(cat);
       setHfModels(hf);
+      setLocalLlms(llms);
       setDevices(devs);
       setOutputDevices(outDevs);
       setStatus(curStatus);
@@ -289,6 +304,49 @@ function MainStudio() {
 
   const handleSelectAsrModel = async (engine: AsrEngineKind, modelId: string | null) => {
     const saved = await api.selectAsrModel(engine, modelId);
+    setSettings(saved);
+    await refreshCatalog();
+  };
+
+  const handleDownloadLocalLlm = async (id: string) => {
+    const target = localLlms.find((m) => m.model.id === id);
+    setDownloads((prev) => ({
+      ...prev,
+      [id]: {
+        id,
+        file: target?.model.name ?? id,
+        downloaded_bytes: 0,
+        total_bytes: target ? Math.round(target.model.size_mb * 1024 * 1024) : null,
+        stage: "downloading",
+        error: null,
+      },
+    }));
+    try {
+      await api.downloadLocalLlm(id);
+      await refreshCatalog();
+    } catch (e) {
+      setDownloads((prev) => ({
+        ...prev,
+        [id]: {
+          id,
+          file: target?.model.name ?? id,
+          downloaded_bytes: 0,
+          total_bytes: null,
+          stage: "error",
+          error: String(e),
+        },
+      }));
+    }
+  };
+
+  const handleDeleteLocalLlm = async (id: string) => {
+    await api.deleteLocalLlm(id);
+    const [cfg] = await Promise.all([api.getSettings(), refreshCatalog()]);
+    setSettings(cfg);
+  };
+
+  const handleSelectLocalLlm = async (id: string) => {
+    const saved = await api.selectLocalLlm(id);
     setSettings(saved);
     await refreshCatalog();
   };
@@ -688,11 +746,17 @@ function MainStudio() {
             <SessionsView
               settings={settings}
               catalog={catalog}
+              localLlms={localLlms}
               inputDevices={devices}
               outputDevices={outputDevices}
               isMobile={isMobile}
               onUpdateSettings={(p) => void updateSettings(p)}
               onDownloadModel={(id) => void handleDownloadModel(id)}
+              onOpenLocalLlmCatalog={() => {
+                setModelsInitialTab("local_llm");
+                setTab("models");
+              }}
+              onOpenPipelineSettings={() => setTab("pipeline")}
             />
           )}
 
@@ -724,12 +788,17 @@ function MainStudio() {
             <ModelsView
               catalog={catalog}
               hfModels={hfModels}
+              localLlms={localLlms}
               settings={settings}
               downloads={downloads}
+              initialTab={modelsInitialTab}
               onDownload={handleDownloadModel}
               onDelete={handleDeleteModel}
               onDownloadHfModel={handleDownloadHfModel}
               onDeleteHfModel={handleDeleteHfModel}
+              onDownloadLocalLlm={handleDownloadLocalLlm}
+              onDeleteLocalLlm={handleDeleteLocalLlm}
+              onSelectLocalLlm={handleSelectLocalLlm}
               onSelectAsrModel={handleSelectAsrModel}
               onSelectLanguage={(code) => void updateSettings({ language: code })}
             />

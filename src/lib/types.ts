@@ -1,11 +1,52 @@
 export type HotkeyMode = "smart" | "push_to_talk" | "toggle";
 export type PipelineMode = "direct" | "hybrid";
 export type PasteMode = "clipboard_paste" | "direct_type" | "clipboard_only";
-export type LlmProvider = "none" | "ollama" | "open_ai_compatible";
+export type LlmProvider = "none" | "embedded_local" | "ollama" | "open_ai_compatible";
 export type DiarizationMode = "neural_local" | "lightweight_acoustic" | "external_api";
 export type DiarizationApiProvider = "deepgram" | "custom_endpoint";
 export type SessionAudioSource = "both" | "mic_only" | "system_only";
 export type AsrEngineKind = "tiny_asr" | "whisper" | "moonshine";
+export type LocalLlmArch = "qwen2" | "llama3";
+
+export interface LocalLlmSpec {
+  id: string;
+  name: string;
+  description: string;
+  repo_id: string;
+  gguf_path: string;
+  tokenizer_repo_id: string;
+  tokenizer_path: string;
+  arch: LocalLlmArch;
+  quantization: string;
+  size_mb: number;
+  recommended_for: string;
+}
+
+export interface LocalLlmStatus {
+  model: LocalLlmSpec;
+  installed: boolean;
+  size_on_disk_bytes: number;
+  active: boolean;
+}
+
+export interface AiTemplateSpec {
+  id: string;
+  name: string;
+  description: string;
+  system_prompt: string;
+  user_instruction: string;
+}
+
+export interface SessionAnalysis {
+  id: string;
+  template_id: string;
+  template_name: string;
+  prompt_used: string;
+  output_markdown: string;
+  provider_label: string;
+  model_name: string;
+  created_at: string;
+}
 
 export interface HfModelFileSpec {
   remote_path: string;
@@ -101,6 +142,9 @@ export interface Settings {
   sound_cues: boolean;
   theme: "dark" | "light";
   llm: LlmConfig;
+  active_local_llm_id: string | null;
+  auto_process_sessions: boolean;
+  default_session_template: string;
   diarization_mode: DiarizationMode;
   diarization_max_speakers: number;
   diarization_threshold: number;
@@ -170,6 +214,7 @@ export interface SessionRecord {
   speakers: SpeakerProfile[];
   segments: SpeakerSegment[];
   word_count: number;
+  analyses?: SessionAnalysis[];
 }
 
 export interface MeetingStatusEvent {

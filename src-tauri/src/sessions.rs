@@ -433,6 +433,7 @@ pub async fn build_session_record(
         speakers,
         segments: merged,
         word_count,
+        analyses: Vec::new(),
     })
 }
 
@@ -539,25 +540,54 @@ fn format_srt_time(sec: f32) -> String {
 }
 
 pub fn format_session_markdown(session: &SessionRecord) -> String {
+    let speakers_list: Vec<&str> = session.speakers.iter().map(|s| s.name.as_str()).collect();
+    let duration_str = format_timestamp_hms(session.duration_ms as f32 / 1000.0);
+    let safe_yaml_title = session.title.replace('"', "'");
+
     let mut out = String::new();
+    // Obsidian / Notion friendly YAML frontmatter
+    out.push_str("---\n");
+    out.push_str(&format!("title: \"{safe_yaml_title}\"\n"));
+    out.push_str(&format!("date: {}\n", session.created_at.format("%Y-%m-%d %H:%M UTC")));
+    out.push_str(&format!("language: {}\n", session.language));
+    out.push_str(&format!("duration: \"{duration_str}\"\n"));
+    out.push_str(&format!("words: {}\n", session.word_count));
+    out.push_str(&format!("source: {}\n", session.source));
+    if !speakers_list.is_empty() {
+        out.push_str("speakers:\n");
+        for sp in &speakers_list {
+            out.push_str(&format!("  - \"{}\"\n", sp.replace('"', "'")));
+        }
+    }
+    out.push_str("---\n\n");
+
     out.push_str(&format!("# {}\n\n", session.title));
     out.push_str(&format!(
         "- **Fecha:** {}\n- **Idioma:** {}\n- **Duración:** {}\n- **Palabras:** {}\n- **Hablantes:** {}\n",
         session.created_at.format("%Y-%m-%d %H:%M UTC"),
         session.language.to_uppercase(),
-        format_timestamp_hms(session.duration_ms as f32 / 1000.0),
+        duration_str,
         session.word_count,
-        session
-            .speakers
-            .iter()
-            .map(|s| s.name.as_str())
-            .collect::<Vec<_>>()
-            .join(", ")
+        speakers_list.join(", ")
     ));
     if let Some(note) = &session.diarization_note {
         out.push_str(&format!("- **Diarización:** {note}\n"));
     }
-    out.push_str("\n---\n\n");
+
+    if !session.analyses.is_empty() {
+        out.push_str("\n---\n\n## Análisis con IA\n\n");
+        for analysis in &session.analyses {
+            out.push_str(&format!(
+                "### {} ({} · {})\n\n{}\n\n",
+                analysis.template_name,
+                analysis.provider_label,
+                analysis.model_name,
+                analysis.output_markdown.trim()
+            ));
+        }
+    }
+
+    out.push_str("\n---\n\n## Transcripción completa\n\n");
 
     for seg in &session.segments {
         out.push_str(&format!(
@@ -675,9 +705,11 @@ mod tests {
                 },
             ],
             word_count: 11,
+            analyses: vec![],
         };
 
         let md = format_session_markdown(&session);
+        assert!(md.contains("title: \"Reunión Producto\""));
         assert!(md.contains("[00:00:01] **Tú:** Revisemos la nueva versión."));
         assert!(md.contains("[00:00:05] **Carlos:** Quedó lista para Windows 11 y Android."));
 
@@ -706,6 +738,7 @@ mod tests {
             speakers: vec![],
             segments: vec![],
             word_count: 0,
+            analyses: vec![],
         };
 
         let exported = export_session_to_disk(&dir, &session, "json").unwrap();

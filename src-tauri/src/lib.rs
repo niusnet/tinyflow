@@ -6,23 +6,27 @@ pub mod engine;
 pub mod hf_hub;
 pub mod hotkey;
 pub mod injector;
+pub mod local_llm;
 pub mod model_manager;
 pub mod multi_engine;
 pub mod pipeline;
 pub mod security;
+pub mod session_ai;
 pub mod sessions;
 pub mod storage;
 
 use crate::audio::{AudioCapture, AudioDeviceInfo, AudioLevelEvent, analyze_waveform};
 use crate::engine::{PartialTranscriptEvent, TinyAsrRuntime, TranscriptionResult};
 use crate::hf_hub::{HfModelStatus, HfRepoInspection, HfSearchHit};
+use crate::local_llm::LocalLlmStatus;
 use crate::model_manager::ModelCatalogOverview;
 use crate::multi_engine::MultiEngineRuntime;
 use crate::pipeline::PipelineOutput;
+use crate::session_ai::AiTemplateSpec;
 use crate::sessions::ExportedFileResult;
 use crate::storage::{
-    AsrEngineKind, CustomHfModel, DiarizationMode, HistoryItem, LlmConfig, SessionRecord, Settings,
-    Storage, UsageStats, VocabularyData, compute_stats,
+    AsrEngineKind, CustomHfModel, DiarizationMode, HistoryItem, LlmConfig, LlmProvider,
+    SessionRecord, Settings, Storage, UsageStats, VocabularyData, compute_stats,
 };
 use base64::Engine as _;
 use chrono::Utc;
@@ -838,7 +842,21 @@ fn finish_meeting_session(app: &AppHandle, cancel: bool) {
         )
         .await
         {
-            Ok(record) => {
+            Ok(mut record) => {
+                if settings.auto_process_sessions
+                    && settings.llm.provider != LlmProvider::None
+                    && let Ok(analysis) = session_ai::process_session_with_ai(
+                        &models_dir,
+                        &record,
+                        &settings,
+                        &settings.default_session_template,
+                        None,
+                        None,
+                    )
+                    .await
+                {
+                    record.analyses.insert(0, analysis);
+                }
                 if settings.auto_copy_transcript {
                     let md = sessions::format_session_markdown(&record);
                     let _ = injector::copy_to_clipboard(&md);
@@ -1345,7 +1363,7 @@ async fn transcribe_audio_file(
         .unwrap_or("Audio subido")
         .to_string();
 
-    let record = sessions::build_session_record(
+    let mut record = sessions::build_session_record(
         runtime,
         multi_runtime,
         &models_dir,
@@ -1361,6 +1379,21 @@ async fn transcribe_audio_file(
         language,
     )
     .await?;
+
+    if settings.auto_process_sessions
+        && settings.llm.provider != LlmProvider::None
+        && let Ok(analysis) = session_ai::process_session_with_ai(
+            &models_dir,
+            &record,
+            &settings,
+            &settings.default_session_template,
+            None,
+            None,
+        )
+        .await
+    {
+        record.analyses.insert(0, analysis);
+    }
 
     if settings.auto_copy_transcript {
         let md = sessions::format_session_markdown(&record);
@@ -1475,6 +1508,160 @@ fn export_session_transcript(
         .find(|s| s.id == session_id)
         .ok_or_else(|| "Sesión no encontrada.".to_string())?;
     sessions::export_session_to_disk(&state.storage.transcripts_dir(), session, &format)
+}
+
+#[tauri::command]
+fn list_local_llms(state: State<'_, AppState>) -> Result<Vec<LocalLlmStatus>, String> {
+    let active_id = state
+        .settings
+        .lock()
+        .map_err(|_| "Settings lock error")?
+        .active_local_llm_id
+        .clone();
+    Ok(local_llm::list_local_llm_statuses(
+        &state.storage.models_dir(),
+        active_id.as_deref(),
+    ))
+}
+
+#[tauri::command]
+async fn download_local_llm(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
+    let models_dir = state.storage.models_dir();
+    let app_ev = app.clone();
+    local_llm::download_local_llm(&models_dir, &id, move |ev| {
+        let _ = app_ev.emit("model-download-progress", ev);
+    })
+    .await
+}
+
+#[tauri::command]
+fn delete_local_llm(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    local_llm::delete_local_llm(&state.storage.models_dir(), &id)?;
+    if let Ok(mut cfg) = state.settings.lock()
+        && cfg.active_local_llm_id.as_deref() == Some(id.as_str())
+    {
+        cfg.active_local_llm_id = None;
+        let _ = state.storage.save_settings(&cfg);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn select_local_llm(state: State<'_, AppState>, id: String) -> Result<Settings, String> {
+    let mut cfg = state.settings.lock().map_err(|_| "Settings lock error")?;
+    cfg.active_local_llm_id = Some(id);
+    cfg.llm.provider = LlmProvider::EmbeddedLocal;
+    state.storage.save_settings(&cfg)?;
+    Ok(cfg.clone())
+}
+
+#[tauri::command]
+fn list_ai_templates() -> Vec<AiTemplateSpec> {
+    session_ai::list_ai_templates()
+}
+
+#[tauri::command]
+fn build_session_ai_prompt(
+    state: State<'_, AppState>,
+    session_id: String,
+    template_id: String,
+    custom_prompt: Option<String>,
+) -> Result<String, String> {
+    let list = state
+        .sessions
+        .lock()
+        .map_err(|_| "Sessions lock error")?;
+    let session = list
+        .iter()
+        .find(|s| s.id == session_id)
+        .ok_or_else(|| "Sesión no encontrada.".to_string())?;
+    Ok(session_ai::build_ready_prompt(
+        session,
+        &template_id,
+        custom_prompt.as_deref(),
+    ))
+}
+
+#[tauri::command]
+async fn process_session_ai(
+    state: State<'_, AppState>,
+    session_id: String,
+    template_id: String,
+    custom_prompt: Option<String>,
+    provider_override: Option<LlmProvider>,
+) -> Result<SessionRecord, String> {
+    let settings = state
+        .settings
+        .lock()
+        .map_err(|_| "Settings lock error")?
+        .clone();
+    let session_snapshot = {
+        let list = state
+            .sessions
+            .lock()
+            .map_err(|_| "Sessions lock error")?;
+        list.iter()
+            .find(|s| s.id == session_id)
+            .cloned()
+            .ok_or_else(|| "Sesión no encontrada.".to_string())?
+    };
+
+    let models_dir = state.storage.models_dir();
+    let analysis = session_ai::process_session_with_ai(
+        &models_dir,
+        &session_snapshot,
+        &settings,
+        &template_id,
+        custom_prompt,
+        provider_override,
+    )
+    .await?;
+
+    let updated = {
+        let mut list = state
+            .sessions
+            .lock()
+            .map_err(|_| "Sessions lock error")?;
+        let session = list
+            .iter_mut()
+            .find(|s| s.id == session_id)
+            .ok_or_else(|| "Sesión no encontrada.".to_string())?;
+        session.analyses.insert(0, analysis.clone());
+        let cloned = session.clone();
+        state.storage.save_sessions(&list)?;
+        cloned
+    };
+
+    if settings.auto_copy_transcript {
+        let _ = injector::copy_to_clipboard(&analysis.output_markdown);
+    }
+    let _ = sessions::export_session_to_disk(&state.storage.transcripts_dir(), &updated, "md");
+
+    Ok(updated)
+}
+
+#[tauri::command]
+fn delete_session_analysis(
+    state: State<'_, AppState>,
+    session_id: String,
+    analysis_id: String,
+) -> Result<SessionRecord, String> {
+    let mut list = state
+        .sessions
+        .lock()
+        .map_err(|_| "Sessions lock error")?;
+    let session = list
+        .iter_mut()
+        .find(|s| s.id == session_id)
+        .ok_or_else(|| "Sesión no encontrada.".to_string())?;
+    session.analyses.retain(|a| a.id != analysis_id);
+    let updated = session.clone();
+    state.storage.save_sessions(&list)?;
+    Ok(updated)
 }
 
 #[tauri::command]
@@ -1731,6 +1918,14 @@ pub fn run() {
             rename_session_title,
             delete_session,
             export_session_transcript,
+            list_local_llms,
+            download_local_llm,
+            delete_local_llm,
+            select_local_llm,
+            list_ai_templates,
+            build_session_ai_prompt,
+            process_session_ai,
+            delete_session_analysis,
             preview_pipeline,
             test_llm,
             copy_text,

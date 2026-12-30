@@ -18,24 +18,32 @@ import type {
   HfModelStatus,
   HfRepoInspection,
   HfSearchHit,
+  LocalLlmStatus,
   ModelCatalogOverview,
   Settings,
 } from "../lib/types";
 
+export type ModelsEngineTab = "tiny_asr" | "whisper" | "moonshine" | "hf_hub" | "local_llm";
+
 interface ModelsViewProps {
   catalog: ModelCatalogOverview | null;
   hfModels: HfModelStatus[];
+  localLlms: LocalLlmStatus[];
   settings: Settings;
   downloads: Record<string, DownloadProgressEvent>;
+  initialTab?: ModelsEngineTab;
   onDownload: (id: string) => void;
   onDelete: (id: string) => void;
   onDownloadHfModel: (model: CustomHfModel) => Promise<void>;
   onDeleteHfModel: (id: string) => Promise<void>;
+  onDownloadLocalLlm: (id: string) => Promise<void>;
+  onDeleteLocalLlm: (id: string) => Promise<void>;
+  onSelectLocalLlm: (id: string) => Promise<void>;
   onSelectAsrModel: (engine: AsrEngineKind, modelId: string | null) => Promise<void>;
   onSelectLanguage: (langCode: string) => void;
 }
 
-type EngineTab = "tiny_asr" | "whisper" | "moonshine" | "hf_hub";
+type EngineTab = ModelsEngineTab;
 
 function formatBytes(bytes: number): string {
   if (bytes <= 0) return "0 MB";
@@ -58,22 +66,28 @@ function engineDisplayName(engine: AsrEngineKind): string {
 export function ModelsView({
   catalog,
   hfModels,
+  localLlms,
   settings,
   downloads,
+  initialTab,
   onDownload,
   onDelete,
   onDownloadHfModel,
   onDeleteHfModel,
+  onDownloadLocalLlm,
+  onDeleteLocalLlm,
+  onSelectLocalLlm,
   onSelectAsrModel,
   onSelectLanguage,
 }: ModelsViewProps) {
-  const [engineTab, setEngineTab] = useState<EngineTab>(() =>
-    settings.asr_engine === "whisper"
+  const [engineTab, setEngineTab] = useState<EngineTab>(() => {
+    if (initialTab) return initialTab;
+    return settings.asr_engine === "whisper"
       ? "whisper"
       : settings.asr_engine === "moonshine"
         ? "moonshine"
-        : "tiny_asr"
-  );
+        : "tiny_asr";
+  });
   const [query, setQuery] = useState("");
   const [onlyInstalled, setOnlyInstalled] = useState(false);
 
@@ -124,6 +138,11 @@ export function ModelsView({
   const totalHfBytes = useMemo(
     () => hfModels.reduce((acc, m) => acc + (m.installed ? m.size_on_disk_bytes : 0), 0),
     [hfModels]
+  );
+
+  const totalLocalLlmBytes = useMemo(
+    () => localLlms.reduce((acc, m) => acc + (m.installed ? m.size_on_disk_bytes : 0), 0),
+    [localLlms]
   );
 
   const activeHfModel = useMemo(
@@ -267,7 +286,8 @@ export function ModelsView({
           </p>
         </div>
         <div className="tag mono">
-          Espacio total: {formatBytes(catalog.total_installed_bytes + totalHfBytes)}
+          Espacio total:{" "}
+          {formatBytes(catalog.total_installed_bytes + totalHfBytes + totalLocalLlmBytes)}
         </div>
       </div>
 
@@ -299,7 +319,7 @@ export function ModelsView({
           )}
         </div>
 
-        {/* 4-Engine Segmented Switcher */}
+        {/* 5-Tab Segmented Switcher */}
         <div className="segmented" style={{ width: "100%", display: "flex", flexWrap: "wrap" }}>
           <button
             className={engineTab === "tiny_asr" ? "active" : ""}
@@ -330,6 +350,14 @@ export function ModelsView({
           >
             <Globe size={13} style={{ verticalAlign: "-2px", marginRight: 5 }} />
             Hugging Face Hub
+          </button>
+          <button
+            className={engineTab === "local_llm" ? "active" : ""}
+            style={{ flex: 1 }}
+            onClick={() => setEngineTab("local_llm")}
+          >
+            <Sparkles size={13} style={{ verticalAlign: "-2px", marginRight: 5 }} />
+            IA Local (GGUF) ({localLlms.length})
           </button>
         </div>
       </div>
@@ -882,6 +910,128 @@ export function ModelsView({
             </div>
           )}
         </>
+      )}
+
+      {/* ────────────── TAB 5: IA Local Embebida (GGUF · Candle Rust) ────────────── */}
+      {engineTab === "local_llm" && (
+        <div className="card">
+          <div className="card-header" style={{ flexWrap: "wrap" }}>
+            <div>
+              <div className="card-title">
+                Modelos de IA Local para procesar transcripts (100% offline)
+              </div>
+              <div className="card-subtitle">
+                Ejecución nativa en Rust puro vía <strong>Candle GGUF</strong> (Qwen 2.5 y Llama
+                3.2). Sin instalar Ollama ni enviar datos a la nube; funciona en Windows 11,
+                Android, macOS y Linux.
+              </div>
+            </div>
+            <span className="tag installed mono">
+              {settings.llm.provider === "embedded_local" ? "Proveedor activo" : "Listo para activar"}
+            </span>
+          </div>
+
+          <div className="model-grid">
+            {localLlms.map((item) => {
+              const { model, installed, active, size_on_disk_bytes } = item;
+              const prog = downloads[model.id];
+              const isBusy =
+                prog && (prog.stage === "downloading" || prog.stage === "extracting");
+              const pct =
+                prog?.total_bytes && prog.total_bytes > 0
+                  ? Math.min(100, Math.round((prog.downloaded_bytes / prog.total_bytes) * 100))
+                  : 15;
+
+              return (
+                <div className="model-row" key={model.id}>
+                  <div className="model-info">
+                    <div className="model-name-line">
+                      <span className="model-name">{model.name}</span>
+                      <span className="tag mono">{model.quantization}</span>
+                      <span className="tag mono">
+                        {installed && size_on_disk_bytes > 0
+                          ? formatBytes(size_on_disk_bytes)
+                          : `${model.size_mb.toFixed(0)} MB`}
+                      </span>
+                      {active && (
+                        <span className="tag installed">
+                          <Check size={11} style={{ verticalAlign: "-1px", marginRight: 3 }} />
+                          Activo para IA
+                        </span>
+                      )}
+                      {!active && installed && <span className="tag">Instalado</span>}
+                    </div>
+                    <div className="card-subtitle">{model.description}</div>
+                    <div className="lang-chips" style={{ marginTop: 4 }}>
+                      <span className="tag" style={{ fontSize: 10.5 }}>
+                        {model.recommended_for}
+                      </span>
+                      <span className="tag mono" style={{ fontSize: 10.5 }}>
+                        hf.co/{model.repo_id}
+                      </span>
+                      <span className="tag mono" style={{ fontSize: 10.5 }}>
+                        {model.arch.toUpperCase()} · GGUF
+                      </span>
+                    </div>
+                    {prog?.stage === "error" && prog.error && (
+                      <div style={{ fontSize: 12, color: "var(--accent-rec)", marginTop: 4 }}>
+                        {prog.error}
+                      </div>
+                    )}
+                  </div>
+
+                  {isBusy ? (
+                    <div
+                      style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 4,
+                        alignItems: "flex-end",
+                      }}
+                    >
+                      <span
+                        className="mono"
+                        style={{ fontSize: 11, color: "var(--text-secondary)" }}
+                      >
+                        {pct}%
+                      </span>
+                      <div className="progress-track">
+                        <div className="progress-fill" style={{ width: `${pct}%` }} />
+                      </div>
+                    </div>
+                  ) : installed ? (
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <button
+                        className={`btn btn-sm ${active ? "btn-primary" : ""}`}
+                        onClick={() => void onSelectLocalLlm(model.id)}
+                      >
+                        {active ? "En uso" : "Usar para IA"}
+                      </button>
+                      <button
+                        className="btn btn-sm btn-danger"
+                        title="Eliminar modelo local del disco"
+                        onClick={() => void onDeleteLocalLlm(model.id)}
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      className="btn btn-sm btn-primary"
+                      onClick={async () => {
+                        await onDownloadLocalLlm(model.id);
+                        await onSelectLocalLlm(model.id);
+                      }}
+                    >
+                      <Download size={13} />
+                      Descargar
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
       )}
     </>
   );
