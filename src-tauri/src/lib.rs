@@ -1,5 +1,5 @@
 #[cfg(target_os = "android")]
-mod android_pill;
+mod android_dictation;
 pub mod audio;
 pub mod audio_file;
 pub mod catalog;
@@ -35,7 +35,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use tauri::{AppHandle, Emitter, Manager, State};
 use uuid::Uuid;
 
@@ -87,7 +87,20 @@ struct ActiveMeeting {
     stop_flag: Arc<AtomicBool>,
 }
 
-pub struct AppState {
+/// Shared by the whole process: the Android voice keyboard can dictate before
+/// any activity has created the Tauri app.
+#[derive(Clone)]
+pub struct AppState(Arc<AppCore>);
+
+impl std::ops::Deref for AppState {
+    type Target = AppCore;
+    fn deref(&self) -> &AppCore {
+        &self.0
+    }
+}
+
+pub struct AppCore {
+    app: OnceLock<AppHandle>,
     pub storage: Storage,
     pub settings: Mutex<Settings>,
     pub vocabulary: Mutex<VocabularyData>,
@@ -119,7 +132,8 @@ impl AppState {
         let multi_runtime = Arc::new(Mutex::new(MultiEngineRuntime::default()));
 
         let initial_lang = settings.language.clone();
-        Self {
+        Self(Arc::new(AppCore {
+            app: OnceLock::new(),
             storage,
             settings: Mutex::new(settings),
             vocabulary: Mutex::new(vocabulary),
@@ -147,20 +161,25 @@ impl AppState {
             }),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             hotkey_sm: Arc::new(Mutex::new(hotkey::HotkeyStateMachine::default())),
+        }))
+    }
+
+    fn emit<T: Serialize + Clone>(&self, event: &str, payload: T) {
+        if let Some(app) = self.app.get() {
+            let _ = app.emit(event, payload);
         }
     }
 }
 
-fn emit_status(app: &AppHandle, status: DictationStatusEvent) {
-    if let Some(state) = app.try_state::<AppState>()
-        && let Ok(mut cur) = state.current_status.lock() {
-            *cur = status.clone();
-        }
-    #[cfg(target_os = "android")]
-    if status.mode == "overlay" {
-        android_pill::notify(&status);
+fn emit_status(state: &AppState, status: DictationStatusEvent) {
+    if let Ok(mut cur) = state.current_status.lock() {
+        *cur = status.clone();
     }
-    let _ = app.emit("dictation-status", status);
+    #[cfg(target_os = "android")]
+    if android_dictation::is_native(&status.mode) {
+        android_dictation::notify(&status);
+    }
+    state.emit("dictation-status", status);
 }
 
 fn emit_meeting_status(app: &AppHandle, status: MeetingStatusEvent) {
@@ -172,7 +191,8 @@ fn emit_meeting_status(app: &AppHandle, status: MeetingStatusEvent) {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn position_and_show_pill(app: &AppHandle) {
+fn position_and_show_pill(state: &AppState) {
+    let Some(app) = state.app.get() else { return };
     let show_pill = app
         .try_state::<AppState>()
         .and_then(|s| s.settings.lock().ok().map(|c| c.show_pill))
@@ -198,10 +218,11 @@ fn position_and_show_pill(app: &AppHandle) {
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
-fn position_and_show_pill(_app: &AppHandle) {}
+fn position_and_show_pill(_state: &AppState) {}
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn hide_pill_delayed(app: AppHandle, delay_ms: u64) {
+fn hide_pill_delayed(state: &AppState, delay_ms: u64) {
+    let Some(app) = state.app.get().cloned() else { return };
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
         let still_idle_or_done = app
@@ -217,22 +238,20 @@ fn hide_pill_delayed(app: AppHandle, delay_ms: u64) {
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
-fn hide_pill_delayed(_app: AppHandle, _delay_ms: u64) {}
+fn hide_pill_delayed(_state: &AppState, _delay_ms: u64) {}
 
 // ─────────────────────────────── Quick Dictation Engine ───────────────────────────────
 
 fn begin_dictation_session(
-    app: &AppHandle,
+    state: &AppState,
     mode: &str,
     auto_paste: bool,
     use_native_mic: bool,
 ) -> Result<(), String> {
-    let state = app.state::<AppState>();
-
     #[cfg(target_os = "android")]
-    let _start = android_pill::CAPTURE.lock().map_err(|_| "Error de captura")?;
+    let _start = android_dictation::CAPTURE.lock().map_err(|_| "Error de captura")?;
     #[cfg(target_os = "android")]
-    android_pill::check_available(&state)?;
+    android_dictation::check_available(state)?;
 
     {
         let guard = state.active.lock().map_err(|_| "State lock error")?;
@@ -255,9 +274,9 @@ fn begin_dictation_session(
     let installed = model_manager::installed_packs(&state.storage.models_dir());
     if installed.is_empty() && settings.asr_engine == AsrEngineKind::TinyAsr {
         let msg = "Descarga al menos un idioma en 'Idiomas' para empezar a dictar.".to_string();
-        position_and_show_pill(app);
+        position_and_show_pill(state);
         emit_status(
-            app,
+            state,
             DictationStatusEvent {
                 state: "error".to_string(),
                 mode: mode.to_string(),
@@ -266,7 +285,7 @@ fn begin_dictation_session(
                 final_text: None,
             },
         );
-        hide_pill_delayed(app.clone(), 2800);
+        hide_pill_delayed(state, 2800);
         return Err(msg);
     }
 
@@ -274,13 +293,13 @@ fn begin_dictation_session(
     let cancelled = Arc::new(AtomicBool::new(false));
 
     let capture = if use_native_mic {
-        let app_for_level = app.clone();
+        let state_for_level = state.clone();
         let last_emit = Arc::new(Mutex::new(std::time::Instant::now()));
         let cap = audio::start_capture(settings.microphone.as_deref(), pcm_tx.clone(), move |ev| {
             if let Ok(mut t) = last_emit.lock()
                 && t.elapsed().as_millis() >= 38 {
                     *t = std::time::Instant::now();
-                    let _ = app_for_level.emit("audio-level", ev);
+                    state_for_level.emit("audio-level", ev);
                 }
         })?;
         Some(cap)
@@ -298,9 +317,9 @@ fn begin_dictation_session(
         });
     }
 
-    position_and_show_pill(app);
+    position_and_show_pill(state);
     emit_status(
-        app,
+        state,
         DictationStatusEvent {
             state: "listening".to_string(),
             mode: mode.to_string(),
@@ -318,11 +337,11 @@ fn begin_dictation_session(
         .lock()
         .map(|m| m.clone())
         .unwrap_or_default();
-    let app_handle = app.clone();
+    let session_state = state.clone();
     let mode_owned = mode.to_string();
 
     std::thread::spawn(move || {
-        let app_partial = app_handle.clone();
+        let partial_state = session_state.clone();
         let result = if settings.asr_engine != AsrEngineKind::TinyAsr
             && let Some(model_id) = settings.active_model_id.as_deref()
             && let Some(hf_model) = hf_hub::find_hf_model(model_id, &custom_models)
@@ -334,7 +353,7 @@ fn begin_dictation_session(
                 AsrEngineKind::Moonshine => "Moonshine",
                 AsrEngineKind::TinyAsr => "TinyASR",
             };
-            let _ = app_partial.emit(
+            partial_state.emit(
                 "dictation-partial",
                 PartialTranscriptEvent {
                     committed: String::new(),
@@ -364,7 +383,7 @@ fn begin_dictation_session(
                 })
             } else {
                 emit_status(
-                    &app_handle,
+                    &session_state,
                     DictationStatusEvent {
                         state: "processing".to_string(),
                         mode: mode_owned.clone(),
@@ -399,7 +418,7 @@ fn begin_dictation_session(
                 vocab.clone(),
                 cancelled.clone(),
                 move |partial: PartialTranscriptEvent| {
-                    let _ = app_partial.emit("dictation-partial", partial);
+                    partial_state.emit("dictation-partial", partial);
                 },
             )
         };
@@ -407,15 +426,14 @@ fn begin_dictation_session(
         // Model initialization can fail before the Android recorder has stopped.
         #[cfg(target_os = "android")]
         if result.is_err()
-            && let Some(state) = app_handle.try_state::<AppState>()
-            && let Ok(mut active) = state.active.lock()
+            && let Ok(mut active) = session_state.active.lock()
             && active.as_ref().is_some_and(|s| Arc::ptr_eq(&s.cancelled, &cancelled))
         {
             active.take();
         }
         if cancelled.load(Ordering::Relaxed) {
             emit_status(
-                &app_handle,
+                &session_state,
                 DictationStatusEvent {
                     state: "idle".to_string(),
                     mode: mode_owned,
@@ -424,7 +442,7 @@ fn begin_dictation_session(
                     final_text: None,
                 },
             );
-            hide_pill_delayed(app_handle.clone(), 400);
+            hide_pill_delayed(&session_state, 400);
             return;
         }
 
@@ -432,7 +450,7 @@ fn begin_dictation_session(
             Ok(tr) => {
                 if tr.raw_text.trim().is_empty() {
                     emit_status(
-                        &app_handle,
+                        &session_state,
                         DictationStatusEvent {
                             state: "idle".to_string(),
                             mode: mode_owned,
@@ -441,12 +459,12 @@ fn begin_dictation_session(
                             final_text: None,
                         },
                     );
-                    hide_pill_delayed(app_handle.clone(), 1200);
+                    hide_pill_delayed(&session_state, 1200);
                     return;
                 }
 
                 emit_status(
-                    &app_handle,
+                    &session_state,
                     DictationStatusEvent {
                         state: "processing".to_string(),
                         mode: mode_owned.clone(),
@@ -456,7 +474,6 @@ fn begin_dictation_session(
                     },
                 );
 
-                let app_done = app_handle.clone();
                 tauri::async_runtime::spawn(async move {
                     let processed =
                         pipeline::process_transcript(&tr.raw_text, &tr.language, &settings, &vocab)
@@ -499,18 +516,17 @@ fn begin_dictation_session(
                         llm_used: processed.llm_used,
                     };
 
-                    if let Some(st) = app_done.try_state::<AppState>()
-                        && let Ok(mut hist) = st.history.lock() {
-                            hist.insert(0, item.clone());
-                            if hist.len() > 500 {
-                                hist.truncate(500);
-                            }
-                            let _ = st.storage.save_history(&hist);
+                    if let Ok(mut hist) = session_state.history.lock() {
+                        hist.insert(0, item.clone());
+                        if hist.len() > 500 {
+                            hist.truncate(500);
                         }
+                        let _ = session_state.storage.save_history(&hist);
+                    }
 
-                    let _ = app_done.emit("dictation-completed", &item);
+                    session_state.emit("dictation-completed", &item);
                     emit_status(
-                        &app_done,
+                        &session_state,
                         DictationStatusEvent {
                             state: "done".to_string(),
                             mode: mode_owned,
@@ -519,12 +535,12 @@ fn begin_dictation_session(
                             final_text: Some(final_text),
                         },
                     );
-                    hide_pill_delayed(app_done.clone(), 1600);
+                    hide_pill_delayed(&session_state, 1600);
                 });
             }
             Err(err) => {
                 emit_status(
-                    &app_handle,
+                    &session_state,
                     DictationStatusEvent {
                         state: "error".to_string(),
                         mode: mode_owned,
@@ -533,7 +549,7 @@ fn begin_dictation_session(
                         final_text: None,
                     },
                 );
-                hide_pill_delayed(app_handle.clone(), 3000);
+                hide_pill_delayed(&session_state, 3000);
             }
         }
     });
@@ -541,8 +557,7 @@ fn begin_dictation_session(
     Ok(())
 }
 
-fn finish_dictation_session(app: &AppHandle, cancel: bool) {
-    let state = app.state::<AppState>();
+fn finish_dictation_session(state: &AppState, cancel: bool) {
     let dropped = {
         let mut active = match state.active.lock() {
             Ok(g) => g,
@@ -556,7 +571,7 @@ fn finish_dictation_session(app: &AppHandle, cancel: bool) {
             session.cancelled.store(true, Ordering::Relaxed);
         } else {
             emit_status(
-                app,
+                state,
                 DictationStatusEvent {
                     state: "processing".to_string(),
                     mode: session.mode.clone(),
@@ -590,9 +605,9 @@ fn begin_meeting_session(
 ) -> Result<(), String> {
     let state = app.state::<AppState>();
     #[cfg(target_os = "android")]
-    let _start = android_pill::CAPTURE.lock().map_err(|_| "Error de captura")?;
+    let _start = android_dictation::CAPTURE.lock().map_err(|_| "Error de captura")?;
     #[cfg(target_os = "android")]
-    android_pill::check_available(&state)?;
+    android_dictation::check_available(&state)?;
     {
         let guard = state
             .active_meeting
@@ -954,7 +969,18 @@ fn get_platform_info() -> PlatformInfo {
 #[tauri::command]
 async fn global_pill(window: tauri::WebviewWindow, action: String) -> Result<String, String> {
     #[cfg(target_os = "android")]
-    return android_pill::control(window, action).await;
+    return android_dictation::control(window, "globalPill", action).await;
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (window, action);
+        Err("Solo disponible en Android".into())
+    }
+}
+
+#[tauri::command]
+async fn voice_keyboard(window: tauri::WebviewWindow, action: String) -> Result<String, String> {
+    #[cfg(target_os = "android")]
+    return android_dictation::control(window, "voiceKeyboard", action).await;
     #[cfg(not(target_os = "android"))]
     {
         let _ = (window, action);
@@ -1223,7 +1249,7 @@ fn list_output_audio_devices() -> Vec<AudioDeviceInfo> {
 fn start_dictation(app: AppHandle, auto_paste: bool) -> Result<(), String> {
     let use_native = !cfg!(any(target_os = "android", target_os = "ios"));
     let mode = if use_native { "manual" } else { "mobile" };
-    begin_dictation_session(&app, mode, auto_paste, use_native)
+    begin_dictation_session(&app.state::<AppState>(), mode, auto_paste, use_native)
 }
 
 #[tauri::command]
@@ -1233,7 +1259,7 @@ fn start_pcm_dictation(app: AppHandle, auto_paste: bool) -> Result<(), String> {
     } else {
         "manual"
     };
-    begin_dictation_session(&app, mode, auto_paste, false)
+    begin_dictation_session(&app.state::<AppState>(), mode, auto_paste, false)
 }
 
 #[tauri::command]
@@ -1260,7 +1286,7 @@ fn push_pcm_chunk(
         .lock()
         .map_err(|_| "Active dictation lock error".to_string())?;
     if let Some(active) = guard.as_ref()
-        && active.mode != "overlay"
+        && !matches!(active.mode.as_str(), "overlay" | "keyboard")
         && let Some(tx) = active.pcm_tx.as_ref() {
             let _ = tx.send(pcm_16k);
         }
@@ -1269,12 +1295,12 @@ fn push_pcm_chunk(
 
 #[tauri::command]
 fn stop_dictation(app: AppHandle) {
-    finish_dictation_session(&app, false);
+    finish_dictation_session(&app.state::<AppState>(), false);
 }
 
 #[tauri::command]
 fn cancel_dictation(app: AppHandle) {
-    finish_dictation_session(&app, true);
+    finish_dictation_session(&app.state::<AppState>(), true);
 }
 
 #[tauri::command]
@@ -1749,9 +1775,10 @@ fn paste_text_now(
 
 #[tauri::command]
 fn show_pill_preview(app: AppHandle) {
-    position_and_show_pill(&app);
+    let state = app.state::<AppState>().inner().clone();
+    position_and_show_pill(&state);
     emit_status(
-        &app,
+        &state,
         DictationStatusEvent {
             state: "listening".to_string(),
             mode: "hold".to_string(),
@@ -1760,11 +1787,10 @@ fn show_pill_preview(app: AppHandle) {
             final_text: None,
         },
     );
-    let app_c = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(2600)).await;
         emit_status(
-            &app_c,
+            &state,
             DictationStatusEvent {
                 state: "idle".to_string(),
                 mode: "hold".to_string(),
@@ -1773,7 +1799,7 @@ fn show_pill_preview(app: AppHandle) {
                 final_text: None,
             },
         );
-        hide_pill_delayed(app_c, 250);
+        hide_pill_delayed(&state, 250);
     });
 }
 
@@ -1794,13 +1820,13 @@ fn bind_global_hotkeys(
         sm,
         move |action| match action {
             hotkey::HotkeyAction::StartHold => {
-                let _ = begin_dictation_session(&app_dict, "hold", true, true);
+                let _ = begin_dictation_session(&app_dict.state::<AppState>(), "hold", true, true);
             }
             hotkey::HotkeyAction::StartLocked => {
-                let _ = begin_dictation_session(&app_dict, "locked", true, true);
+                let _ = begin_dictation_session(&app_dict.state::<AppState>(), "locked", true, true);
             }
             hotkey::HotkeyAction::Stop => {
-                finish_dictation_session(&app_dict, false);
+                finish_dictation_session(&app_dict.state::<AppState>(), false);
             }
             hotkey::HotkeyAction::None => {}
         },
@@ -1841,9 +1867,9 @@ fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                     .and_then(|s| s.active.lock().ok().map(|g| g.is_some()))
                     .unwrap_or(false);
                 if is_active {
-                    finish_dictation_session(app, false);
+                    finish_dictation_session(&app.state::<AppState>(), false);
                 } else {
-                    let _ = begin_dictation_session(app, "locked", true, true);
+                    let _ = begin_dictation_session(&app.state::<AppState>(), "locked", true, true);
                 }
             }
             "meeting" => {
@@ -1897,9 +1923,12 @@ pub fn run() {
             let cfg = storage.load_settings();
             let initial_shortcut = cfg.shortcut;
             let initial_meeting = cfg.meeting_shortcut;
-            app.manage(AppState::new(storage));
             #[cfg(target_os = "android")]
-            let _ = android_pill::APP.set(app.handle().clone());
+            let state = android_dictation::shared_state(storage);
+            #[cfg(not(target_os = "android"))]
+            let state = AppState::new(storage);
+            let _ = state.app.set(app.handle().clone());
+            app.manage(state);
 
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             {
@@ -1920,6 +1949,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_platform_info,
             global_pill,
+            voice_keyboard,
             get_settings,
             save_settings,
             get_vocabulary,

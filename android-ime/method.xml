@@ -3,7 +3,6 @@
     android:settingsActivity="app.tinyflow.dictation.MainActivity"
     android:supportsSwitchingToNextInputMethod="true">
     <subtype
-        android:label="TinyFlow Voz (Multilingüe)"
-        android:imeSubtypeLocale="es"
+        android:label="@string/app_name"
         android:imeSubtypeMode="voice" />
 </input-method>

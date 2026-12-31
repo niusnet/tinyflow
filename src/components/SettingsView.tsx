@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { AudioLines, BookOpen, Moon, Settings2, SlidersHorizontal, Sparkles, Sun } from "lucide-react";
-import { api, type GlobalPillState } from "../lib/tauriBridge";
+import { AudioLines, BookOpen, Keyboard, Moon, Settings2, SlidersHorizontal, Sparkles, Sun } from "lucide-react";
+import { api, type GlobalPillState, type VoiceKeyboardState } from "../lib/tauriBridge";
 import type {
   AudioDeviceInfo,
   DiarizationApiProvider,
@@ -87,6 +87,47 @@ function GlobalPillSettings() {
       <button className={`btn ${active ? "" : "btn-primary"}`} disabled={!state || busy || state === "starting"} onClick={() => change(active ? "disable" : state === "error" ? "status" : "enable")}>
         {active ? "Desactivar pastilla" : state === "overlay" ? "Abrir permisos de Android" : state === "microphone" ? "Permitir micrófono"
           : state === "error" ? "Reintentar" : state === "off" ? "Activar pastilla" : "Conectando…"}
+      </button>
+    </section>
+  );
+}
+
+function VoiceKeyboardSettings() {
+  const [state, setState] = useState<VoiceKeyboardState | "error" | null>(null);
+  const run = (action: "status" | "open") =>
+    api.voiceKeyboard(action).then(setState, () => setState("error"));
+  useEffect(() => {
+    // Permissions and keyboards change in Android's own screens.
+    const refresh = () => { if (!document.hidden) void run("status"); };
+    refresh();
+    const timer = window.setInterval(refresh, 2500);
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, []);
+
+  return (
+    <section className="section-block preferences">
+      <div className="section-bar">
+        <span className="section-title">Teclado de voz</span>
+        <Keyboard size={20} color="var(--signal-rec)" />
+      </div>
+      <div className="row-main" aria-live="polite">
+        <div className="row-title">{state === "ready" ? "Listo para usar" : "Escribe tu voz en el cursor"}</div>
+        <div className="row-sub">
+          {state === "disabled" ? "Activa «TinyFlow Voz» en la lista de teclados de Android y vuelve aquí."
+            : state === "microphone" ? "Permite el acceso al micrófono. Solo se enciende al tocar Dictar."
+            : state === "error" ? "No se pudo conectar con Android."
+            : "Elige TinyFlow Voz en el selector de teclados. La tecla ABC vuelve a tu teclado habitual."}
+        </div>
+        <div className="row-sub">Inserta el texto sin usar el portapapeles. No dicta en contraseñas.</div>
+      </div>
+      <button className={`btn ${state === "ready" ? "" : "btn-primary"}`} disabled={!state} onClick={() => void run(state === "error" ? "status" : "open")}>
+        {state === "ready" ? "Elegir teclado" : state === "microphone" ? "Permitir micrófono" : state === "error" ? "Reintentar" : "Activar teclado"}
       </button>
     </section>
   );
@@ -196,7 +237,7 @@ export function SettingsView({
       {/* SUB-TAB 1: General & Hotkeys */}
       {subTab === "general" && (
         <>
-          {platform?.os === "android" && <GlobalPillSettings />}
+          {platform?.os === "android" && <><VoiceKeyboardSettings /><GlobalPillSettings /></>}
           {!isMobile && (
             <section className="section-block">
               <span className="section-title">Atajos globales</span>

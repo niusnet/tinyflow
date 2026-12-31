@@ -45,7 +45,22 @@ if 'android:name=".GlobalPillService"' not in text:
     </application>''', 1)
     manifest_path.write_text(text, encoding="utf-8")
 
+if 'android:name=".TinyFlowImeService"' not in text:
+    text = text.replace('</application>', '''    <service android:name=".TinyFlowImeService"
+            android:label="TinyFlow Voz" android:exported="true"
+            android:permission="android.permission.BIND_INPUT_METHOD">
+            <intent-filter>
+                <action android:name="android.view.InputMethod" />
+            </intent-filter>
+            <meta-data android:name="android.view.im" android:resource="@xml/method" />
+        </service>
+    </application>''', 1)
+    manifest_path.write_text(text, encoding="utf-8")
+
 native = Path(__file__).resolve().parent.parent / 'android-ime'
+xml_dir = manifest_path.parent / 'res/xml'
+xml_dir.mkdir(parents=True, exist_ok=True)
+(xml_dir / 'method.xml').write_bytes((native / 'method.xml').read_bytes())
 
 # Patch generated MainActivity.kt so Android 15+ (SDK 35) edge-to-edge never overlaps
 # the top status bar, display cutout, IME keyboard, or bottom 3-button/gesture navigation bar.
@@ -69,6 +84,9 @@ import androidx.core.view.WindowInsetsCompat
 class MainActivity : TauriActivity() {{
   @androidx.annotation.Keep
   fun globalPill(action: String): String = controlPill(action)
+
+  @androidx.annotation.Keep
+  fun voiceKeyboard(action: String): String = controlKeyboard(action)
 
   override fun onCreate(savedInstanceState: Bundle?) {{
     super.onCreate(savedInstanceState)
@@ -103,5 +121,6 @@ class MainActivity : TauriActivity() {{
 }}
 """
     activity_path.write_text(patched, encoding="utf-8")
-    activity_path.with_name('GlobalPillService.kt').write_bytes((native / 'GlobalPillService.kt').read_bytes())
+    for source in native.glob('*.kt'):
+        activity_path.with_name(source.name).write_bytes(source.read_bytes())
     print(f"Patched safe system-bar WindowInsets in {activity_path}")

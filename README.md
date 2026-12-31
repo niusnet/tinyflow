@@ -32,7 +32,7 @@ Funciona en **Windows 11**, **macOS**, **Linux** y **Android** con el mismo núc
 - **Historial con búsqueda y estadísticas**:
   - Velocidad media (WPM), tiempo ahorrado, racha diaria y comparativa original vs. texto limpio.
 - **Soporte Android**:
-  - UI móvil adaptativa con pastilla flotante inferior y streaming PCM en vivo hacia Rust TinyASR (ARM NEON/i8mm), más plantilla de teclado de voz del sistema (`android-ime/`).
+  - UI móvil adaptativa con pastilla flotante inferior y streaming PCM en vivo hacia Rust TinyASR (ARM NEON/i8mm), más pastilla global y teclado de voz del sistema (`android-ime/`).
 
 ---
 
@@ -81,6 +81,8 @@ npm run tauri android build --apk
 
 En **Ajustes → General → Pastilla global**, permite que TinyFlow se muestre sobre otras aplicaciones, concede el micrófono y activa la pastilla. Arrastra la onda para moverla o tócala en reposo para compactar y expandir. Toca **Dictar** y después **Finalizar** (máximo dos minutos). El resultado sustituye el portapapeles aunque la copia automática interna esté desactivada. Usa **Pegar** en el campo de destino. La × cancela la grabación o cierra la pastilla en reposo. Al apagar la pantalla se cierra. Algunas aplicaciones protegidas ocultan las superposiciones.
 
+El **teclado de voz** escribe el dictado directamente en el cursor, sin usar el portapapeles. En **Ajustes → General → Teclado de voz**, activa **TinyFlow Voz** en Android y permite el micrófono. Después elígelo con el selector de teclados en cualquier app, toca **Dictar** y **Finalizar** (máximo dos minutos). **ABC** vuelve al teclado anterior. Si cambias de campo antes de que termine la transcripción, el texto espera hasta que toques **Insertar aquí**. No dicta en contraseñas y funciona aunque TinyFlow no esté abierto.
+
 ---
 
 ## Arquitectura del proyecto
@@ -103,7 +105,7 @@ tinyflow/
 │       ├── storage.rs           # Persistencia local atómica + estadísticas WPM
 │       └── lib.rs               # Comandos Tauri v2, Bandeja del sistema y mobile_entry_point
 ├── src/                         # Interfaz React + TypeScript + Vanilla CSS (Desktop + Móvil)
-└── android-ime/                 # Plantilla de teclado de voz nativo para Android
+└── android-ime/                 # Pastilla global y teclado de voz nativos para Android
 ```
 
 ---

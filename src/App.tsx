@@ -395,7 +395,7 @@ function MainStudio() {
   };
 
   useEffect(() => {
-    if (status.mode !== "overlay" && status.state === "done" && status.final_text && settings?.auto_copy_transcript) {
+    if (status.mode !== "overlay" && status.mode !== "keyboard" && status.state === "done" && status.final_text && settings?.auto_copy_transcript) {
       void api.copyText(status.final_text);
       setCopiedLatest(true);
       const t = window.setTimeout(() => setCopiedLatest(false), 1400);
@@ -440,7 +440,7 @@ function MainStudio() {
           </div>
           <div>
             <div className="brand-title">TinyFlow</div>
-            <div className="brand-sub">v0.4.3 · local</div>
+            <div className="brand-sub">v0.4.4 · local</div>
           </div>
         </div>
 
@@ -578,8 +578,8 @@ function MainStudio() {
 
               <div className="dictate-bar">
                 <div className="dictate-bar-left">
-                  {status.mode === "overlay" && isListening ? (
-                    <span className="row-sub">Finaliza o cancela desde la pastilla global.</span>
+                  {(status.mode === "overlay" || status.mode === "keyboard") && isListening ? (
+                    <span className="row-sub">Finaliza o cancela desde {status.mode === "overlay" ? "la pastilla global" : "el teclado de voz"}.</span>
                   ) : isMobile && (isListening || isProcessing) ? (
                     <DictationPill
                       status={status}

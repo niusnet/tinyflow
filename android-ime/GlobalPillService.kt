@@ -4,13 +4,9 @@ import android.Manifest
 import android.animation.ValueAnimator
 import android.app.*
 import android.content.*
-import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.*
 import android.graphics.drawable.GradientDrawable
-import android.media.AudioFormat
-import android.media.AudioRecord
-import android.media.MediaRecorder
 import android.net.Uri
 import android.os.*
 import android.provider.Settings
@@ -19,8 +15,6 @@ import android.view.animation.PathInterpolator
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
-import androidx.annotation.Keep
-import kotlin.concurrent.thread
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -38,15 +32,9 @@ fun MainActivity.controlPill(action: String): String {
         }
         return "overlay"
     }
-    if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+    if (!canRecord()) {
         if (action == "enable") {
-            val permissions = mutableListOf(Manifest.permission.RECORD_AUDIO)
-            if (Build.VERSION.SDK_INT >= 33) permissions.add(Manifest.permission.POST_NOTIFICATIONS)
-            requestPermissions(permissions.toTypedArray()) { granted ->
-                if (granted != true && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                    Toast.makeText(this, "Permite el micrófono en Ajustes de Android → TinyFlow", Toast.LENGTH_LONG).show()
-                }
-            }
+            if (Build.VERSION.SDK_INT >= 33) requestMicrophone(Manifest.permission.POST_NOTIFICATIONS) else requestMicrophone()
         }
         return "microphone"
     }
@@ -58,18 +46,13 @@ fun MainActivity.controlPill(action: String): String {
     return "off"
 }
 
-@Keep
-class GlobalPillService : Service() {
+class GlobalPillService : Service(), DictationRecorder.Listener {
     companion object {
         private const val CHANNEL = "dictation"
         private const val NOTIFICATION = 42
         @Volatile var visible = false
             private set
     }
-
-    private external fun begin(): String?
-    private external fun push(samples: ShortArray, count: Int): Boolean
-    private external fun finish(cancel: Boolean)
 
     private val main = Handler(Looper.getMainLooper())
     private val windows by lazy { requireNotNull(getSystemService(WindowManager::class.java)) }
@@ -84,8 +67,7 @@ class GlobalPillService : Service() {
         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
         PixelFormat.TRANSLUCENT
     )
-    @Volatile private var recorder: AudioRecord? = null
-    private var processing = false
+    private val recorder by lazy { DictationRecorder(this, "overlay", this) }
     private var compact = false
     private var resize: ValueAnimator? = null
     private var snap: ValueAnimator? = null
@@ -93,7 +75,6 @@ class GlobalPillService : Service() {
     private val maxY: Int get() = (resources.displayMetrics.heightPixels - dp(56)).coerceAtLeast(0)
     private var dockRight = true
     private val resetLabel = Runnable { action.text = "Dictar" }
-    private val timeout = Runnable { stopCapture(false) }
     private val screenOff = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) { stopSelf() }
     }
@@ -138,7 +119,6 @@ class GlobalPillService : Service() {
     }
 
     private fun showPill() {
-        val coral = Color.rgb(255, 137, 102)
         pill = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(4), dp(4), dp(4), dp(4))
@@ -149,7 +129,7 @@ class GlobalPillService : Service() {
             }
         }
         wave = Wave(this)
-        wave.setOnClickListener { if (recorder == null && !processing) toggleCompact() }
+        wave.setOnClickListener { if (!recorder.recording && !recorder.processing) toggleCompact() }
         val slop = ViewConfiguration.get(this).scaledTouchSlop
         var dragging = false
         var ignoreGesture = false
@@ -185,7 +165,7 @@ class GlobalPillService : Service() {
                         snapToEdge()
                     } else {
                         view.performClick()
-                        if (recorder != null || processing) snapToEdge()
+                        if (recorder.recording || recorder.processing) snapToEdge()
                     }
                 }
                 MotionEvent.ACTION_CANCEL -> snapToEdge()
@@ -197,10 +177,10 @@ class GlobalPillService : Service() {
             text = "Dictar"
             textSize = 15f
             setTypeface(typeface, Typeface.BOLD)
-            setTextColor(coral)
+            setTextColor(CORAL)
             setOnClickListener {
-                if (recorder == null) startCapture() else {
-                    stopCapture(false)
+                if (!recorder.recording) startCapture() else {
+                    recorder.stop(false)
                     it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                 }
             }
@@ -213,7 +193,7 @@ class GlobalPillService : Service() {
             setTextColor(Color.WHITE)
             background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0x14ffffff) }
             setOnClickListener {
-                if (recorder != null) stopCapture(true) else stopSelf()
+                if (recorder.recording) recorder.stop(true) else stopSelf()
                 it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
             }
         }
@@ -312,99 +292,59 @@ class GlobalPillService : Service() {
     }
 
     private fun startCapture() {
-        if (processing || compact || resize?.isRunning == true || !visible) return
+        if (recorder.processing || compact || resize?.isRunning == true || !visible) return
         main.removeCallbacks(resetLabel)
         action.text = "Dictar"
         if (!Settings.canDrawOverlays(this) || !pill.isShown) { stopSelf(); return }
-        val error = begin()
+        val error = recorder.start()
         if (error != null) {
             Toast.makeText(this, error, Toast.LENGTH_LONG).show()
             return
         }
-        try {
-            val channel = AudioFormat.CHANNEL_IN_MONO
-            val format = AudioFormat.ENCODING_PCM_16BIT
-            val size = AudioRecord.getMinBufferSize(16000, channel, format)
-            val mic = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, 16000, channel, format, maxOf(size, 8192))
-            recorder = mic
-            mic.startRecording()
-            check(mic.recordingState == AudioRecord.RECORDSTATE_RECORDING)
-            action.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-            action.text = "Finalizar"
-            wave.contentDescription = "Mover pastilla"
-            close.contentDescription = "Cancelar dictado"
-            notifications.notify(NOTIFICATION, notification(true))
-            main.postDelayed(timeout, 120_000)
-            thread(name = "TinyFlow microphone") {
-                val samples = ShortArray(1280)
-                while (recorder === mic) {
-                    val n = try { mic.read(samples, 0, samples.size) } catch (_: IllegalStateException) { -1 }
-                    if (recorder !== mic) break
-                    if (n <= 0 || !push(samples, n)) {
-                        main.post { if (recorder === mic) stopCapture(true) }
-                        break
-                    }
-                    val peak = (0 until n).maxOf { abs(samples[it].toInt()) }
-                    main.post {
-                        if (recorder === mic) {
-                            if (!pill.isShown || !Settings.canDrawOverlays(this)) stopSelf()
-                            else wave.update(peak / 12000f)
-                        }
-                    }
-                }
-            }
-        } catch (e: RuntimeException) {
-            releaseMic()
-            finish(true)
-            Toast.makeText(this, "Micrófono no disponible", Toast.LENGTH_LONG).show()
-        }
+        action.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+        action.text = "Finalizar"
+        wave.contentDescription = "Mover pastilla"
+        close.contentDescription = "Cancelar dictado"
+        notifications.notify(NOTIFICATION, notification(true))
     }
 
-    private fun releaseMic() {
-        main.removeCallbacks(timeout)
-        val mic = recorder ?: return
-        recorder = null
-        runCatching { mic.stop() }
-        mic.release()
+    override fun onLevel(level: Float) {
+        if (!pill.isShown || !Settings.canDrawOverlays(this)) stopSelf() else wave.update(level)
+    }
+
+    private fun microphoneOff() {
         wave.update(0f)
-        if (visible) notifications.notify(NOTIFICATION, notification(false))
+        notifications.notify(NOTIFICATION, notification(false))
     }
 
-    private fun stopCapture(cancel: Boolean) {
-        if (recorder == null) return
-        releaseMic()
-        processing = true
+    override fun onStopped(cancel: Boolean) {
+        microphoneOff()
         action.isEnabled = false
         action.text = if (cancel) "Cancelando" else "Procesando"
         close.contentDescription = "Cerrar pastilla"
-        finish(cancel)
     }
 
-    // Called from the native recognizer, including when the activity is paused.
-    fun onDictation(state: String, text: String) {
-        main.post {
-            if (!visible || !pill.isAttachedToWindow) return@post
-            releaseMic()
-            processing = state == "processing"
-            if (!processing) wave.contentDescription = "Compactar pastilla"
-            action.isEnabled = !processing
-            action.text = if (processing) "Procesando" else "Dictar"
-            close.contentDescription = "Cerrar pastilla"
-            if (state == "done" && text.isNotBlank()) {
-                val clip = ClipData.newPlainText("TinyFlow", text)
-                if (Build.VERSION.SDK_INT >= 33) {
-                    clip.description.extras = PersistableBundle().apply { putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true) }
-                }
-                try {
-                    requireNotNull(getSystemService(ClipboardManager::class.java)).setPrimaryClip(clip)
-                    action.text = "Copiado ✓"
-                    main.postDelayed(resetLabel, 1800)
-                } catch (e: SecurityException) {
-                    Toast.makeText(this, "Abre el historial de TinyFlow para copiar el dictado", Toast.LENGTH_LONG).show()
-                }
-            } else if (state == "error" || state == "idle") {
-                Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
+    override fun onResult(state: String, text: String) {
+        if (!visible || !pill.isAttachedToWindow) return
+        microphoneOff()
+        if (!recorder.processing) wave.contentDescription = "Compactar pastilla"
+        action.isEnabled = !recorder.processing
+        action.text = if (recorder.processing) "Procesando" else "Dictar"
+        close.contentDescription = "Cerrar pastilla"
+        if (state == "done" && text.isNotBlank()) {
+            val clip = ClipData.newPlainText("TinyFlow", text)
+            if (Build.VERSION.SDK_INT >= 33) {
+                clip.description.extras = PersistableBundle().apply { putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true) }
             }
+            try {
+                requireNotNull(getSystemService(ClipboardManager::class.java)).setPrimaryClip(clip)
+                action.text = "Copiado ✓"
+                main.postDelayed(resetLabel, 1800)
+            } catch (e: SecurityException) {
+                Toast.makeText(this, "Abre el historial de TinyFlow para copiar el dictado", Toast.LENGTH_LONG).show()
+            }
+        } else if (state == "error" || state == "idle") {
+            Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -413,39 +353,10 @@ class GlobalPillService : Service() {
         snap?.cancel()
         resize?.cancel()
         unregisterReceiver(screenOff)
-        if (recorder != null) stopCapture(true)
+        recorder.close()
         main.removeCallbacksAndMessages(null)
         if (::pill.isInitialized && pill.isAttachedToWindow) windows.removeViewImmediate(pill)
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
-    }
-
-    private class Wave(context: Context) : View(context) {
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(255, 137, 102)
-            strokeCap = Paint.Cap.ROUND
-        }
-        private var level = 0f
-        private val meter = ValueAnimator().apply {
-            duration = 95
-            addUpdateListener { level = it.animatedValue as Float; invalidate() }
-        }
-        fun update(peak: Float) {
-            meter.cancel()
-            meter.setFloatValues(level, peak.coerceIn(0f, 1f))
-            meter.start()
-        }
-        override fun onDetachedFromWindow() {
-            meter.cancel()
-            super.onDetachedFromWindow()
-        }
-        override fun onDraw(canvas: Canvas) {
-            paint.strokeWidth = width / 18f
-            for (i in -3..3) {
-                val x = width * (.5f + i * .105f)
-                val half = height * (.04f + (.12f + level * .23f) * (1 - abs(i) / 3.5f))
-                canvas.drawLine(x, height / 2f - half, x, height / 2f + half, paint)
-            }
-        }
     }
 }

@@ -392,10 +392,13 @@ export async function listenEvent<T>(
 }
 
 export type GlobalPillState = "overlay" | "microphone" | "off" | "starting" | "on";
+export type VoiceKeyboardState = "disabled" | "microphone" | "ready";
 
 export const api = {
   globalPill: (action: "status" | "enable" | "disable") =>
     tauriInvoke<GlobalPillState>("global_pill", { action }),
+  voiceKeyboard: (action: "status" | "open") =>
+    tauriInvoke<VoiceKeyboardState>("voice_keyboard", { action }),
   async getPlatformInfo(): Promise<PlatformInfo> {
     if (isTauriRuntime()) return tauriInvoke("get_platform_info");
     return { os: "web-preview", arch: "wasm", is_mobile: window.innerWidth < 768, tinyasr_version: 10 };

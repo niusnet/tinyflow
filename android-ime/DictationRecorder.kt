@@ -1,0 +1,161 @@
+package app.tinyflow.dictation
+
+import android.Manifest
+import android.animation.ValueAnimator
+import android.content.Context
+import android.content.pm.PackageManager
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import android.os.Handler
+import android.os.Looper
+import android.view.View
+import android.widget.Toast
+import androidx.annotation.Keep
+import kotlin.concurrent.thread
+import kotlin.math.abs
+
+val CORAL = Color.rgb(255, 137, 102)
+
+fun Context.canRecord() =
+    checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+fun MainActivity.requestMicrophone(vararg extra: String) {
+    requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO, *extra)) {
+        if (!canRecord()) {
+            Toast.makeText(this, "Permite el micrófono en Ajustes de Android → TinyFlow", Toast.LENGTH_LONG).show()
+        }
+    }
+}
+
+/**
+ * Feeds the microphone to the Rust engine for the global pill and the voice keyboard.
+ * Every method and callback except the native ones runs on the main thread.
+ */
+@Keep
+class DictationRecorder(private val context: Context, private val mode: String, private val listener: Listener) {
+    interface Listener {
+        fun onLevel(level: Float)
+        /** The microphone is off and the engine is finishing or cancelling. */
+        fun onStopped(cancel: Boolean)
+        /** [state] is processing, done, idle or error. */
+        fun onResult(state: String, text: String)
+    }
+
+    private external fun begin(mode: String, dataDir: String): String?
+    private external fun push(samples: ShortArray, count: Int): Boolean
+    private external fun finish(cancel: Boolean)
+
+    private val main = Handler(Looper.getMainLooper())
+    @Volatile private var mic: AudioRecord? = null
+    private var closed = false
+    private val timeout = Runnable { stop(false) }
+
+    val recording get() = mic != null
+    var processing = false
+        private set
+
+    /** Returns the reason when it cannot record. */
+    fun start(): String? {
+        // The keyboard can start the process without TauriActivity, which loads the library.
+        System.loadLibrary("tinyflow_lib")
+        begin(mode, context.dataDir.absolutePath)?.let { return it }
+        try {
+            val channel = AudioFormat.CHANNEL_IN_MONO
+            val format = AudioFormat.ENCODING_PCM_16BIT
+            val size = AudioRecord.getMinBufferSize(16000, channel, format)
+            val source = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, 16000, channel, format, maxOf(size, 8192))
+            mic = source
+            source.startRecording()
+            check(source.recordingState == AudioRecord.RECORDSTATE_RECORDING)
+            main.postDelayed(timeout, 120_000)
+            thread(name = "TinyFlow microphone") { read(source) }
+            return null
+        } catch (e: RuntimeException) {
+            release()
+            finish(true)
+            return "Micrófono no disponible"
+        }
+    }
+
+    private fun read(source: AudioRecord) {
+        val samples = ShortArray(1280)
+        while (mic === source) {
+            val n = try { source.read(samples, 0, samples.size) } catch (_: IllegalStateException) { -1 }
+            if (mic !== source) break
+            if (n <= 0 || !push(samples, n)) {
+                main.post { if (mic === source) stop(true) }
+                break
+            }
+            val peak = (0 until n).maxOf { abs(samples[it].toInt()) }
+            main.post { if (mic === source) listener.onLevel(peak / 12000f) }
+        }
+    }
+
+    fun stop(cancel: Boolean) {
+        if (!recording) return
+        release()
+        processing = true
+        listener.onStopped(cancel)
+        finish(cancel)
+    }
+
+    fun close() {
+        closed = true
+        if (recording) {
+            release()
+            finish(true)
+        }
+        main.removeCallbacksAndMessages(null)
+    }
+
+    private fun release() {
+        main.removeCallbacks(timeout)
+        val source = mic ?: return
+        mic = null
+        runCatching { source.stop() }
+        source.release()
+    }
+
+    // Called from the native recognizer, including when no activity exists.
+    fun onDictation(state: String, text: String) {
+        main.post {
+            if (closed) return@post
+            release()
+            processing = state == "processing"
+            listener.onResult(state, text)
+        }
+    }
+}
+
+class Wave(context: Context) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = CORAL
+        strokeCap = Paint.Cap.ROUND
+    }
+    private var level = 0f
+    private val meter = ValueAnimator().apply {
+        duration = 95
+        addUpdateListener { level = it.animatedValue as Float; invalidate() }
+    }
+    fun update(peak: Float) {
+        meter.cancel()
+        meter.setFloatValues(level, peak.coerceIn(0f, 1f))
+        meter.start()
+    }
+    override fun onDetachedFromWindow() {
+        meter.cancel()
+        super.onDetachedFromWindow()
+    }
+    override fun onDraw(canvas: Canvas) {
+        paint.strokeWidth = width / 18f
+        for (i in -3..3) {
+            val x = width * (.5f + i * .105f)
+            val half = height * (.04f + (.12f + level * .23f) * (1 - abs(i) / 3.5f))
+            canvas.drawLine(x, height / 2f - half, x, height / 2f + half, paint)
+        }
+    }
+}

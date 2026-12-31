@@ -1,16 +1,28 @@
-use super::{AppState, DictationStatusEvent, begin_dictation_session, finish_dictation_session};
+use super::{
+    AppState, DictationStatusEvent, Storage, begin_dictation_session, finish_dictation_session,
+};
 use jni::{
     JNIEnv, JavaVM,
     objects::{GlobalRef, JObject, JShortArray, JString, JValue},
     sys::{jboolean, jint, jstring},
 };
 use std::sync::{Mutex, OnceLock};
-use tauri::{AppHandle, Manager, WebviewWindow};
+use tauri::WebviewWindow;
 
-pub static APP: OnceLock<AppHandle> = OnceLock::new();
-// Serialize starts from the WebView and the foreground service, not audio delivery.
+static STATE: OnceLock<AppState> = OnceLock::new();
+// Serialize starts from the WebView, the pill and the keyboard, not audio delivery.
 pub static CAPTURE: Mutex<()> = Mutex::new(());
-static SERVICE: Mutex<Option<(JavaVM, GlobalRef)>> = Mutex::new(None);
+static RECORDER: Mutex<Option<(JavaVM, GlobalRef)>> = Mutex::new(None);
+
+/// The app and the keyboard share one state, whichever starts the process.
+pub fn shared_state(storage: Storage) -> AppState {
+    STATE.get_or_init(|| AppState::new(storage)).clone()
+}
+
+/// Modes whose audio comes from DictationRecorder.kt instead of the WebView.
+pub fn is_native(mode: &str) -> bool {
+    matches!(mode, "overlay" | "keyboard")
+}
 
 pub fn check_available(state: &AppState) -> Result<(), String> {
     let busy = "Termina primero el dictado o la sesión actual";
@@ -31,7 +43,7 @@ pub fn check_available(state: &AppState) -> Result<(), String> {
     Ok(())
 }
 
-pub async fn control(window: WebviewWindow, action: String) -> Result<String, String> {
+pub async fn control(window: WebviewWindow, method: &'static str, action: String) -> Result<String, String> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     window
         .with_webview(move |webview| {
@@ -41,7 +53,7 @@ pub async fn control(window: WebviewWindow, action: String) -> Result<String, St
                     let value = env
                         .call_method(
                             activity,
-                            "globalPill",
+                            method,
                             "(Ljava/lang/String;)Ljava/lang/String;",
                             &[JValue::Object(&arg)],
                         )?
@@ -66,10 +78,10 @@ pub fn notify(status: &DictationStatusEvent) {
     if status.state == "listening" {
         return;
     }
-    let Ok(mut service) = SERVICE.lock() else {
+    let Ok(mut recorder) = RECORDER.lock() else {
         return;
     };
-    if let Some((vm, target)) = service.as_ref()
+    if let Some((vm, target)) = recorder.as_ref()
         && let Ok(mut env) = vm.attach_current_thread()
         && let Ok(state) = env.new_string(&status.state)
         && let Ok(text) = env.new_string(
@@ -91,29 +103,36 @@ pub fn notify(status: &DictationStatusEvent) {
         let _ = env.exception_clear();
     }
     if status.state != "processing" {
-        service.take();
+        recorder.take();
     }
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_app_tinyflow_dictation_GlobalPillService_begin(
-    env: JNIEnv,
+pub extern "system" fn Java_app_tinyflow_dictation_DictationRecorder_begin(
+    mut env: JNIEnv,
     this: JObject,
+    mode: JString,
+    data_dir: JString,
 ) -> jstring {
-    let start = || -> Result<(), String> {
-        let app = APP.get().ok_or("Abre TinyFlow de nuevo")?;
+    let mut start = || -> Result<(), String> {
+        let mode: String = env.get_string(&mode).map_err(|e| e.to_string())?.into();
+        let data_dir: String = env.get_string(&data_dir).map_err(|e| e.to_string())?.into();
+        let state = match STATE.get() {
+            Some(state) => state.clone(),
+            None => shared_state(Storage::new(data_dir.into())?),
+        };
         let vm = env.get_java_vm().map_err(|e| e.to_string())?;
         let target = env.new_global_ref(this).map_err(|e| e.to_string())?;
         {
-            let mut service = SERVICE.lock().map_err(|_| "Servicio no disponible")?;
-            if service.is_some() {
+            let mut recorder = RECORDER.lock().map_err(|_| "Servicio no disponible")?;
+            if recorder.is_some() {
                 return Err("Espera al dictado anterior".into());
             }
-            *service = Some((vm, target));
+            *recorder = Some((vm, target));
         }
-        if let Err(e) = begin_dictation_session(app, "overlay", false, false) {
-            if let Ok(mut service) = SERVICE.lock() {
-                service.take();
+        if let Err(e) = begin_dictation_session(&state, &mode, false, false) {
+            if let Ok(mut recorder) = RECORDER.lock() {
+                recorder.take();
             }
             return Err(e);
         }
@@ -126,13 +145,13 @@ pub extern "system" fn Java_app_tinyflow_dictation_GlobalPillService_begin(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_app_tinyflow_dictation_GlobalPillService_push(
+pub extern "system" fn Java_app_tinyflow_dictation_DictationRecorder_push(
     env: JNIEnv,
     _: JObject,
     samples: JShortArray,
     count: jint,
 ) -> jboolean {
-    let Some(app) = APP.get() else { return 0 };
+    let Some(state) = STATE.get() else { return 0 };
     if !(1..=4096).contains(&count) {
         return 0;
     }
@@ -141,13 +160,12 @@ pub extern "system" fn Java_app_tinyflow_dictation_GlobalPillService_push(
     if env.get_short_array_region(&samples, 0, pcm).is_err() {
         return 0;
     }
-    let state = app.state::<AppState>();
     let Ok(active) = state.active.lock() else {
         return 0;
     };
     let Some(tx) = active
         .as_ref()
-        .filter(|a| a.mode == "overlay")
+        .filter(|a| is_native(&a.mode))
         .and_then(|a| a.pcm_tx.as_ref())
     else {
         return 0;
@@ -157,19 +175,18 @@ pub extern "system" fn Java_app_tinyflow_dictation_GlobalPillService_push(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_app_tinyflow_dictation_GlobalPillService_finish(
+pub extern "system" fn Java_app_tinyflow_dictation_DictationRecorder_finish(
     _: JNIEnv,
     _: JObject,
     cancel: jboolean,
 ) {
-    let Some(app) = APP.get() else { return };
+    let Some(state) = STATE.get() else { return };
     let Ok(_guard) = CAPTURE.lock() else { return };
-    let state = app.state::<AppState>();
     if state
         .active
         .lock()
-        .is_ok_and(|a| a.as_ref().is_some_and(|s| s.mode == "overlay"))
+        .is_ok_and(|a| a.as_ref().is_some_and(|s| is_native(&s.mode)))
     {
-        finish_dictation_session(app, cancel != 0);
+        finish_dictation_session(state, cancel != 0);
     }
 }

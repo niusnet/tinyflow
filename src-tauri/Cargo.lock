@@ -5183,7 +5183,7 @@ version = "0.1.0"
 
 [[package]]
 name = "tinyflow"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "arboard",
  "base64 0.22.1",
