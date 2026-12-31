@@ -723,7 +723,7 @@ mod tests {
 
     #[test]
     fn export_to_disk_sanitizes_reserved_and_traversal_titles() {
-        let dir = std::env::temp_dir().join(format!("tinyflow_exp_{}", Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("higuaca_exp_{}", Uuid::new_v4()));
         let session = SessionRecord {
             id: "s2".into(),
             title: "../CON".into(),

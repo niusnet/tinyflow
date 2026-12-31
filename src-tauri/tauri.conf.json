@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "TinyFlow",
-  "version": "0.4.4",
+  "productName": "Higuaca",
+  "version": "0.4.5",
   "identifier": "app.tinyflow.dictation",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "TinyFlow",
+        "title": "Higuaca",
         "width": 1040,
         "height": 700,
         "minWidth": 820,
@@ -25,7 +25,7 @@
       {
         "label": "pill",
         "url": "/index.html#/pill",
-        "title": "TinyFlow HUD",
+        "title": "Higuaca HUD",
         "width": 440,
         "height": 96,
         "resizable": false,
@@ -51,6 +51,21 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "linux": {
+      "deb": {
+        "provides": ["tiny-flow"],
+        "conflicts": ["tiny-flow"],
+        "replaces": ["tiny-flow"]
+      }
+    },
+    "windows": {
+      "wix": {
+        "upgradeCode": "eaef09f3-8f11-5462-a34a-400e11a9c8db"
+      },
+      "nsis": {
+        "installerHooks": "windows/hooks.nsh"
+      }
+    }
   }
 }

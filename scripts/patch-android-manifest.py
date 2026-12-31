@@ -47,7 +47,7 @@ if 'android:name=".GlobalPillService"' not in text:
 
 if 'android:name=".TinyFlowImeService"' not in text:
     text = text.replace('</application>', '''    <service android:name=".TinyFlowImeService"
-            android:label="TinyFlow Voz" android:exported="true"
+            android:label="Higuaca Voz" android:exported="true"
             android:permission="android.permission.BIND_INPUT_METHOD">
             <intent-filter>
                 <action android:name="android.view.InputMethod" />
@@ -91,7 +91,7 @@ class MainActivity : TauriActivity() {{
   override fun onCreate(savedInstanceState: Bundle?) {{
     super.onCreate(savedInstanceState)
 
-    // Match TinyFlow's dark theme behind system bars & keep status/nav icons crisp light
+    // Match the app's dark theme behind system bars & keep status/nav icons crisp light
     val bgTop = Color.parseColor("#0D0E11")
     val bgBottom = Color.parseColor("#101115")
     window.decorView.setBackgroundColor(bgTop)

@@ -1,9 +1,9 @@
-# TinyFlow — Script de preparación rápida para Windows 11
+# Higuaca — Script de preparación rápida para Windows 11
 # Ejecutar en PowerShell: .\scripts\windows-setup.ps1
 
 $ErrorActionPreference = "Stop"
 
-Write-Host "=== TinyFlow (TinyASR) — Verificando entorno de Windows 11 ===" -ForegroundColor Cyan
+Write-Host "=== Higuaca (TinyASR) — Verificando entorno de Windows 11 ===" -ForegroundColor Cyan
 
 function Require-Command($name, $installUrl) {
     if (-not (Get-Command $name -ErrorAction SilentlyContinue)) {

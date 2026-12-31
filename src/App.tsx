@@ -439,8 +439,8 @@ function MainStudio() {
             <span style={{ height: 9 }} />
           </div>
           <div>
-            <div className="brand-title">TinyFlow</div>
-            <div className="brand-sub">v0.4.4 · local</div>
+            <div className="brand-title">Higuaca</div>
+            <div className="brand-sub">v0.4.5 · local</div>
           </div>
         </div>
 
@@ -481,7 +481,7 @@ function MainStudio() {
           <div className={`workspace-narrow dictate-page ${showOptions ? "options-open" : ""}`}>
             {/* Compact Utility Header */}
             <div className="dictate-toolbar">
-              <h1 className="mobile-brand"><AudioLines aria-hidden="true" />TinyFlow</h1>
+              <h1 className="mobile-brand"><AudioLines aria-hidden="true" />Higuaca</h1>
               <button
                 className="btn options-toggle"
                 aria-label="Opciones y estadísticas de dictado"

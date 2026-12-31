@@ -93,7 +93,7 @@ class GlobalPillService : Service(), DictationRecorder.Listener {
         val stop = PendingIntent.getService(this, 0, Intent(this, GlobalPillService::class.java).setAction("close"), PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentTitle(if (recording) "TinyFlow · Escuchando" else "TinyFlow · Pastilla global")
+            .setContentTitle(if (recording) "Higuaca · Escuchando" else "Higuaca · Pastilla global")
             .setContentText(if (recording) "Toca Finalizar para transcribir" else "Micrófono apagado")
             .setOngoing(true).setOnlyAlertOnce(true)
             .addAction(Notification.Action.Builder(null, "Cerrar pastilla", stop).build())
@@ -111,7 +111,7 @@ class GlobalPillService : Service(), DictationRecorder.Listener {
                 showPill()
                 visible = true
             } catch (e: RuntimeException) {
-                Toast.makeText(this, "No se pudo mostrar la pastilla. Revisa los permisos de TinyFlow.", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, "No se pudo mostrar la pastilla. Revisa los permisos de Higuaca.", Toast.LENGTH_LONG).show()
                 stopSelf()
             }
         }
@@ -332,7 +332,7 @@ class GlobalPillService : Service(), DictationRecorder.Listener {
         action.text = if (recorder.processing) "Procesando" else "Dictar"
         close.contentDescription = "Cerrar pastilla"
         if (state == "done" && text.isNotBlank()) {
-            val clip = ClipData.newPlainText("TinyFlow", text)
+            val clip = ClipData.newPlainText("Higuaca", text)
             if (Build.VERSION.SDK_INT >= 33) {
                 clip.description.extras = PersistableBundle().apply { putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true) }
             }
@@ -341,7 +341,7 @@ class GlobalPillService : Service(), DictationRecorder.Listener {
                 action.text = "Copiado ✓"
                 main.postDelayed(resetLabel, 1800)
             } catch (e: SecurityException) {
-                Toast.makeText(this, "Abre el historial de TinyFlow para copiar el dictado", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, "Abre el historial de Higuaca para copiar el dictado", Toast.LENGTH_LONG).show()
             }
         } else if (state == "error" || state == "idle") {
             Toast.makeText(this, text, Toast.LENGTH_SHORT).show()

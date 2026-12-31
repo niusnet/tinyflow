@@ -1,8 +1,10 @@
-# TinyFlow — Dictado por voz local con TinyASR
+# Higuaca — Dictado por voz local con TinyASR
 
-**TinyFlow** es una aplicación de dictado por voz de código abierto, 100% local y privada, inspirada en **Wispr Flow** y **Hex**, impulsada por [**TinyASR**](https://github.com/dkaraush/tinyasr) (los modelos Zipformer INT4 de ~30–38 MB de Telegram para 75 idiomas).
+**Higuaca** es una aplicación de dictado por voz de código abierto, 100% local y privada, inspirada en **Wispr Flow** y **Hex**, impulsada por [**TinyASR**](https://github.com/dkaraush/tinyasr) (los modelos Zipformer INT4 de ~30–38 MB de Telegram para 75 idiomas).
 
 Funciona en **Windows 11**, **macOS**, **Linux** y **Android** con el mismo núcleo en Rust + Tauri v2.
+
+> Higuaca se llamaba **TinyFlow** hasta la v0.4.4. El identificador interno sigue siendo `app.tinyflow.dictation` para que las instalaciones existentes conserven sus datos. En macOS, borra `TinyFlow.app` después de instalar Higuaca.
 
 ---
 
@@ -45,7 +47,7 @@ Funciona en **Windows 11**, **macOS**, **Linux** y **Android** con el mismo núc
 
 ### Desarrollo y compilación en Windows 11
 ```powershell
-cd tinyflow
+cd higuaca
 npm install
 npm run tauri dev
 ```
@@ -79,16 +81,32 @@ npm run tauri android dev
 npm run tauri android build --apk
 ```
 
-En **Ajustes → General → Pastilla global**, permite que TinyFlow se muestre sobre otras aplicaciones, concede el micrófono y activa la pastilla. Arrastra la onda para moverla o tócala en reposo para compactar y expandir. Toca **Dictar** y después **Finalizar** (máximo dos minutos). El resultado sustituye el portapapeles aunque la copia automática interna esté desactivada. Usa **Pegar** en el campo de destino. La × cancela la grabación o cierra la pastilla en reposo. Al apagar la pantalla se cierra. Algunas aplicaciones protegidas ocultan las superposiciones.
+En **Ajustes → General → Pastilla global**, permite que Higuaca se muestre sobre otras aplicaciones, concede el micrófono y activa la pastilla. Arrastra la onda para moverla o tócala en reposo para compactar y expandir. Toca **Dictar** y después **Finalizar** (máximo dos minutos). El resultado sustituye el portapapeles aunque la copia automática interna esté desactivada. Usa **Pegar** en el campo de destino. La × cancela la grabación o cierra la pastilla en reposo. Al apagar la pantalla se cierra. Algunas aplicaciones protegidas ocultan las superposiciones.
 
-El **teclado de voz** escribe el dictado directamente en el cursor, sin usar el portapapeles. En **Ajustes → General → Teclado de voz**, activa **TinyFlow Voz** en Android y permite el micrófono. Después elígelo con el selector de teclados en cualquier app, toca **Dictar** y **Finalizar** (máximo dos minutos). **ABC** vuelve al teclado anterior. Si cambias de campo antes de que termine la transcripción, el texto espera hasta que toques **Insertar aquí**. No dicta en contraseñas y funciona aunque TinyFlow no esté abierto.
+El **teclado de voz** escribe el dictado directamente en el cursor, sin usar el portapapeles. En **Ajustes → General → Teclado de voz**, activa **Higuaca Voz** en Android y permite el micrófono. Después elígelo con el selector de teclados en cualquier app, toca **Dictar** y **Finalizar** (máximo dos minutos). **ABC** vuelve al teclado anterior. Si cambias de campo antes de que termine la transcripción, el texto espera hasta que toques **Insertar aquí**. No dicta en contraseñas y funciona aunque Higuaca no esté abierto.
+
+## Reloj Wear OS
+
+`wear/` es una app aparte para relojes con Wear OS 3 o posterior. Funciona sin teléfono ni internet: guarda notas dictadas e incluye el teclado de voz **Higuaca Voz**. El modelo (español, inglés, portugués e italiano) va dentro del APK.
+
+Necesita Android SDK 37, los dos targets de Rust anteriores y el proyecto Android ya inicializado, del que usa Gradle:
+```bash
+wear/build.sh   # APK sin firmar en wear/build/outputs/apk/release
+```
+
+Para instalar un APK firmado, conecta el ordenador y el reloj a la misma Wi-Fi. En el reloj, activa **Opciones de desarrollador → Depuración inalámbrica**:
+```bash
+adb pair IP:PUERTO      # Puerto y código de «Vincular dispositivo nuevo»
+adb connect IP:PUERTO   # Puerto de la pantalla de depuración inalámbrica
+adb -s IP:PUERTO install Higuaca-wear-os.apk
+```
 
 ---
 
 ## Arquitectura del proyecto
 
 ```text
-tinyflow/
+higuaca/
 ├── crates/tinyasr/              # Crate nativo TinyASR (Apache-2.0, cero dependencias)
 ├── src-tauri/
 │   ├── Cargo.toml               # Dependencias segmentadas Desktop vs Android
@@ -105,12 +123,13 @@ tinyflow/
 │       ├── storage.rs           # Persistencia local atómica + estadísticas WPM
 │       └── lib.rs               # Comandos Tauri v2, Bandeja del sistema y mobile_entry_point
 ├── src/                         # Interfaz React + TypeScript + Vanilla CSS (Desktop + Móvil)
-└── android-ime/                 # Pastilla global y teclado de voz nativos para Android
+├── android-ime/                 # Pastilla global y teclado de voz nativos para Android
+└── wear/                        # App autónoma para relojes Wear OS (notas y teclado de voz)
 ```
 
 ---
 
 ## Licencia y atribución
 
-- Código de TinyFlow bajo licencia **Apache-2.0**.
+- Código de Higuaca bajo licencia **Apache-2.0**.
 - Motor y modelos [TinyASR](https://github.com/dkaraush/tinyasr) de Telegram bajo licencia **Apache-2.0** (Silero VAD bajo MIT).

@@ -1841,7 +1841,7 @@ fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     use tauri::menu::{MenuBuilder, MenuItemBuilder};
     use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
-    let open_item = MenuItemBuilder::with_id("open", "Abrir TinyFlow").build(app)?;
+    let open_item = MenuItemBuilder::with_id("open", "Abrir Higuaca").build(app)?;
     let dictate_item = MenuItemBuilder::with_id("dictate", "Iniciar / Detener dictado").build(app)?;
     let meeting_item =
         MenuItemBuilder::with_id("meeting", "Grabar / Detener reunión").build(app)?;
@@ -1853,7 +1853,7 @@ fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
     let mut builder = TrayIconBuilder::new()
         .menu(&menu)
-        .tooltip("TinyFlow — Dictado y reuniones locales con TinyASR")
+        .tooltip("Higuaca — Dictado y reuniones locales con TinyASR")
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open" => {
                 if let Some(win) = app.get_webview_window("main") {
@@ -2002,5 +2002,5 @@ pub fn run() {
             show_pill_preview,
         ])
         .run(tauri::generate_context!())
-        .expect("Error ejecutando TinyFlow");
+        .expect("Error ejecutando Higuaca");
 }

@@ -440,7 +440,7 @@ pub async fn search_huggingface_models(
     };
 
     let client = reqwest::Client::builder()
-        .user_agent("TinyFlow/0.3 (multi-engine ASR)")
+        .user_agent("Higuaca/0.3 (multi-engine ASR)")
         .timeout(Duration::from_secs(15))
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
@@ -497,7 +497,7 @@ pub async fn inspect_huggingface_repo(repo_input: &str) -> Result<HfRepoInspecti
     let repo_id = security::validate_hf_repo_id(repo_input)?;
 
     let client = reqwest::Client::builder()
-        .user_agent("TinyFlow/0.3 (multi-engine ASR)")
+        .user_agent("Higuaca/0.3 (multi-engine ASR)")
         .timeout(Duration::from_secs(20))
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
@@ -810,7 +810,7 @@ where
         .map_err(|e| format!("No se pudo crear carpeta del modelo: {e}"))?;
 
     let client = reqwest::Client::builder()
-        .user_agent("TinyFlow/0.3 (multi-engine ASR)")
+        .user_agent("Higuaca/0.3 (multi-engine ASR)")
         .timeout(Duration::from_secs(600))
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;

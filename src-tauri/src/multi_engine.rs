@@ -770,7 +770,7 @@ fn argmax_with_suppress(logits: &[f32], suppress: &[u32]) -> u32 {
 }
 
 /// Distributes word-level timestamps proportionally across a chunk window so Whisper & Moonshine
-/// plug seamlessly into TinyFlow's speaker diarization & SRT/Markdown exporters.
+/// plug seamlessly into Higuaca's speaker diarization & SRT/Markdown exporters.
 pub fn synthesize_word_timestamps(text: &str, start_sec: f32, end_sec: f32) -> Vec<tinyasr::Word> {
     let tokens: Vec<&str> = text.split_whitespace().collect();
     if tokens.is_empty() {
@@ -831,13 +831,13 @@ mod tests {
                     "<s>": 1,
                     "</s>": 2,
                     "▁Hello": 10,
-                    "▁TinyFlow": 11,
+                    "▁Higuaca": 11,
                     "!": 12
                 }
             }
         }"#;
         let tok = HfTokenizer::from_json_str(json).unwrap();
-        assert_eq!(tok.decode(&[1, 10, 11, 12, 2]), "Hello TinyFlow!");
+        assert_eq!(tok.decode(&[1, 10, 11, 12, 2]), "Hello Higuaca!");
     }
 
     #[test]

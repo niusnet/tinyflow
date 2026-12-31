@@ -12,7 +12,10 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Handler
 import android.os.Looper
+import android.text.InputType
 import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
 import android.widget.Toast
 import androidx.annotation.Keep
 import kotlin.concurrent.thread
@@ -26,13 +29,28 @@ fun Context.canRecord() =
 fun MainActivity.requestMicrophone(vararg extra: String) {
     requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO, *extra)) {
         if (!canRecord()) {
-            Toast.makeText(this, "Permite el micrófono en Ajustes de Android → TinyFlow", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Permite el micrófono en Ajustes de Android → Higuaca", Toast.LENGTH_LONG).show()
         }
     }
 }
 
+fun EditorInfo?.isPassword() = when ((this?.inputType ?: 0) and (InputType.TYPE_MASK_CLASS or InputType.TYPE_MASK_VARIATION)) {
+    InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD,
+    InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
+    InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD,
+    InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD -> true
+    else -> false
+}
+
+/** Types the dictation at the cursor, separated from the word before it. */
+fun InputConnection.insertDictation(text: String): Boolean {
+    val before = getTextBeforeCursor(1, 0)?.lastOrNull()
+    val space = if (before == null || before.isWhitespace() || before in "([{¿¡\"'«“‘/@#-") "" else " "
+    return commitText(space + text, 1)
+}
+
 /**
- * Feeds the microphone to the Rust engine for the global pill and the voice keyboard.
+ * Feeds the microphone to the Rust engine for the global pill, the voice keyboard and the watch app (wear/).
  * Every method and callback except the native ones runs on the main thread.
  */
 @Keep
@@ -61,7 +79,7 @@ class DictationRecorder(private val context: Context, private val mode: String, 
     /** Returns the reason when it cannot record. */
     fun start(): String? {
         // The keyboard can start the process without TauriActivity, which loads the library.
-        System.loadLibrary("tinyflow_lib")
+        System.loadLibrary("higuaca_lib")
         begin(mode, context.dataDir.absolutePath)?.let { return it }
         try {
             val channel = AudioFormat.CHANNEL_IN_MONO
@@ -72,7 +90,7 @@ class DictationRecorder(private val context: Context, private val mode: String, 
             source.startRecording()
             check(source.recordingState == AudioRecord.RECORDSTATE_RECORDING)
             main.postDelayed(timeout, 120_000)
-            thread(name = "TinyFlow microphone") { read(source) }
+            thread(name = "Higuaca microphone") { read(source) }
             return null
         } catch (e: RuntimeException) {
             release()

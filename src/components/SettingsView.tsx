@@ -77,9 +77,9 @@ function GlobalPillSettings() {
       <div className="row-main" aria-live="polite">
         <div className="row-title">{active ? "Activa sobre otras apps" : "Dicta sin cambiar de app"}</div>
         <div className="row-sub">
-          {state === "overlay" ? "En Android, elige TinyFlow, permite mostrar sobre otras apps y vuelve aquí."
+          {state === "overlay" ? "En Android, elige Higuaca, permite mostrar sobre otras apps y vuelve aquí."
             : state === "microphone" ? "Permite el acceso al micrófono. Solo se enciende al tocar Dictar."
-            : state === "error" ? "No se pudo conectar con Android. Revisa los permisos de TinyFlow."
+            : state === "error" ? "No se pudo conectar con Android. Revisa los permisos de Higuaca."
             : "Toca la onda para compactar o expandir. Arrástrala para moverla. Cada dictado dura hasta 2 min."}
         </div>
         <div className="row-sub">Cada dictado global reemplaza el portapapeles. Usa Pegar en la otra app.</div>
@@ -119,10 +119,10 @@ function VoiceKeyboardSettings() {
       <div className="row-main" aria-live="polite">
         <div className="row-title">{state === "ready" ? "Listo para usar" : "Escribe tu voz en el cursor"}</div>
         <div className="row-sub">
-          {state === "disabled" ? "Activa «TinyFlow Voz» en la lista de teclados de Android y vuelve aquí."
+          {state === "disabled" ? "Activa «Higuaca Voz» en la lista de teclados de Android y vuelve aquí."
             : state === "microphone" ? "Permite el acceso al micrófono. Solo se enciende al tocar Dictar."
             : state === "error" ? "No se pudo conectar con Android."
-            : "Elige TinyFlow Voz en el selector de teclados. La tecla ABC vuelve a tu teclado habitual."}
+            : "Elige Higuaca Voz en el selector de teclados. La tecla ABC vuelve a tu teclado habitual."}
         </div>
         <div className="row-sub">Inserta el texto sin usar el portapapeles. No dicta en contraseñas.</div>
       </div>

@@ -482,7 +482,7 @@ mod tests {
             snippets: vec![VoiceSnippet {
                 id: "1".into(),
                 trigger: "mi correo".into(),
-                replacement: "hola@tinyflow.app".into(),
+                replacement: "hola@example.com".into(),
                 enabled: true,
             }],
         };
@@ -495,7 +495,7 @@ mod tests {
         )
         .await;
 
-        assert_eq!(out.final_text, "Hola, escribe a hola@tinyflow.app usando TinyASR");
+        assert_eq!(out.final_text, "Hola, escribe a hola@example.com usando TinyASR");
         assert!(!out.llm_used);
     }
 

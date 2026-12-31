@@ -14,7 +14,6 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
-import android.text.InputType
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -189,21 +188,10 @@ class TinyFlowImeService : InputMethodService(), DictationRecorder.Listener {
         recorder.stop(false)
     }
 
-    private fun isPassword(): Boolean {
-        val type = currentInputEditorInfo?.inputType ?: return false
-        return when (type and (InputType.TYPE_MASK_CLASS or InputType.TYPE_MASK_VARIATION)) {
-            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD,
-            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
-            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD,
-            InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD -> true
-            else -> false
-        }
-    }
-
     private fun render() {
         if (!::root.isInitialized) return
         val idle = !recorder.recording && !recorder.processing
-        val blocked = isPassword()
+        val blocked = currentInputEditorInfo.isPassword()
         action.text = when {
             recorder.recording -> "Finalizar"
             recorder.processing -> "Procesando…"
@@ -241,7 +229,7 @@ class TinyFlowImeService : InputMethodService(), DictationRecorder.Listener {
             }
         } else if (!canRecord()) {
             startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            message = "En TinyFlow, abre Ajustes → Teclado de voz"
+            message = "En Higuaca, abre Ajustes → Teclado de voz"
         } else {
             dictatedField = field
             message = recorder.start()
@@ -266,12 +254,7 @@ class TinyFlowImeService : InputMethodService(), DictationRecorder.Listener {
         render()
     }
 
-    private fun insert(text: String): Boolean {
-        val connection = currentInputConnection ?: return false
-        val before = connection.getTextBeforeCursor(1, 0)?.lastOrNull()
-        val space = if (before == null || before.isWhitespace() || before in "([{¿¡\"'«“‘/@#-") "" else " "
-        return connection.commitText(space + text, 1)
-    }
+    private fun insert(text: String) = currentInputConnection?.insertDictation(text) ?: false
 
     private fun type(text: String) {
         currentInputConnection?.commitText(text, 1)

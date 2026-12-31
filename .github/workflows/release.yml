@@ -1,4 +1,4 @@
-name: Release TinyFlow (Windows, macOS, Linux & Android)
+name: Release Higuaca (Windows, macOS, Linux & Android)
 
 on:
   push:
@@ -39,14 +39,15 @@ jobs:
           if ! gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             gh release create "$TAG" \
               --repo "${{ github.repository }}" \
-              --title "TinyFlow ${TAG}" \
+              --title "Higuaca ${TAG}" \
               --notes "$(cat <<'EOF'
-          ## TinyFlow — Dictado local Multi-Motor (TinyASR, Whisper, Moonshine & Hugging Face Hub)
+          ## Higuaca — Dictado local Multi-Motor (TinyASR, Whisper, Moonshine & Hugging Face Hub)
 
           Descarga el instalador para tu sistema operativo en los archivos adjuntos (**Assets**) de abajo:
 
           - **Windows 11 (x64)**: `*_x64-setup.exe` (instalador NSIS recomendado) o `*_x64_en-US.msi`
-          - **Android (ARM64)**: `TinyFlow-*-android-arm64.apk`
+          - **Android (ARM64)**: `Higuaca-*-android-arm64.apk`
+          - **Reloj Wear OS**: `Higuaca-*-wear-os.apk` (se instala con `adb` o Wear Installer 2, no en el teléfono)
           - **macOS (Apple Silicon M1/M2/M3/M4/M5)**: `*_aarch64.dmg`
           - **Linux (x64)**: `*_amd64.deb` o `*_amd64.AppImage`
 
@@ -145,7 +146,7 @@ jobs:
           fi
 
   build-android:
-    name: Build Android (ARM64 APK)
+    name: Build Android and Wear OS (APK)
     needs: prepare-release
     runs-on: ubuntu-latest
     steps:
@@ -171,14 +172,14 @@ jobs:
           echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
-          "$SDKMANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          "$SDKMANAGER" "platform-tools" "platforms;android-35" "platforms;android-37.0" "build-tools;35.0.0" "ndk;27.2.12479018"
           echo "NDK_HOME=${SDK}/ndk/27.2.12479018" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=${SDK}/ndk/27.2.12479018" >> "$GITHUB_ENV"
 
-      - name: Setup Rust stable with Android ARM64 target
+      - name: Setup Rust stable with Android targets
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android
+          targets: aarch64-linux-android,armv7-linux-androideabi
 
       - name: Install frontend dependencies
         run: npm ci
@@ -192,7 +193,10 @@ jobs:
       - name: Build Android Release APK (ARM64)
         run: npm run tauri -- android build --apk --target aarch64
 
-      - name: Sign APK for direct installation and upload to Release
+      - name: Build Wear OS Release APK
+        run: wear/build.sh
+
+      - name: Sign APKs for direct installation and upload to Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.prepare-release.outputs.tag_name }}
@@ -206,39 +210,49 @@ jobs:
             echo "APK not found!" >&2
             exit 1
           fi
-          echo "Found APK: $APK_RAW"
+          WEAR_RAW=$(find wear/build/outputs/apk/release -name "*.apk" | head -n 1)
+          if [ -z "$WEAR_RAW" ]; then
+            echo "Wear OS APK not found!" >&2
+            exit 1
+          fi
+          echo "Found APKs: $APK_RAW $WEAR_RAW"
 
           if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASS" ]; then
             echo "Using persistent repository signing keystore..."
-            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > tinyflow-release.keystore
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > higuaca-release.keystore
             KEY_ALIAS="${ANDROID_KEY_ALIAS:-tinyflow}"
             STORE_PASS="$ANDROID_KEYSTORE_PASS"
             KEY_PASS="${ANDROID_KEY_PASS:-$ANDROID_KEYSTORE_PASS}"
           else
             echo "No signing secret found; generating ephemeral keystore..."
             KEY_ALIAS="tinyflow"
-            STORE_PASS="tinyflow123"
-            KEY_PASS="tinyflow123"
+            STORE_PASS="higuaca123"
+            KEY_PASS="higuaca123"
             keytool -genkeypair -v \
-              -keystore tinyflow-release.keystore \
+              -keystore higuaca-release.keystore \
               -alias "$KEY_ALIAS" \
               -keyalg RSA -keysize 2048 -validity 10000 \
               -storepass "$STORE_PASS" -keypass "$KEY_PASS" \
-              -dname "CN=TinyFlow, OU=OpenSource, O=TinyFlow, L=DR, C=DO"
+              -dname "CN=Higuaca, OU=OpenSource, O=Higuaca, L=DR, C=DO"
           fi
 
           BUILD_TOOLS="${ANDROID_HOME}/build-tools/35.0.0"
-          OUT_APK="TinyFlow-${TAG}-android-arm64.apk"
+          OUT_APK="Higuaca-${TAG}-android-arm64.apk"
+          OUT_WEAR="Higuaca-${TAG}-wear-os.apk"
 
-          "${BUILD_TOOLS}/zipalign" -f -p 4 "$APK_RAW" "aligned.apk"
-          "${BUILD_TOOLS}/apksigner" sign \
-            --ks tinyflow-release.keystore \
-            --ks-key-alias "$KEY_ALIAS" \
-            --ks-pass "pass:${STORE_PASS}" \
-            --key-pass "pass:${KEY_PASS}" \
-            --out "$OUT_APK" \
-            "aligned.apk"
+          sign() {
+            "${BUILD_TOOLS}/zipalign" -f -p 4 "$1" "aligned.apk"
+            "${BUILD_TOOLS}/apksigner" sign \
+              --ks higuaca-release.keystore \
+              --ks-key-alias "$KEY_ALIAS" \
+              --ks-pass "pass:${STORE_PASS}" \
+              --key-pass "pass:${KEY_PASS}" \
+              --out "$2" \
+              "aligned.apk"
+          }
+          sign "$APK_RAW" "$OUT_APK"
+          sign "$WEAR_RAW" "$OUT_WEAR"
 
-          rm -f tinyflow-release.keystore aligned.apk
-          ls -lh "$OUT_APK"
-          gh release upload "$TAG" "$OUT_APK" --repo "${{ github.repository }}" --clobber
+          rm -f higuaca-release.keystore aligned.apk
+          ls -lh "$OUT_APK" "$OUT_WEAR"
+          gh release upload "$TAG" "$OUT_APK" "$OUT_WEAR" --repo "${{ github.repository }}" --clobber

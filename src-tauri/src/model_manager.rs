@@ -172,7 +172,7 @@ async fn download_single_file(
     let tmp_path = safe_join_under(models_dir, &format!("{file}.part"))?;
 
     let client = reqwest::Client::builder()
-        .user_agent("TinyFlow/0.2 (TinyASR Desktop)")
+        .user_agent("Higuaca/0.2 (TinyASR Desktop)")
         .timeout(std::time::Duration::from_secs(300))
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;

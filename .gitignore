@@ -3,6 +3,9 @@ dist/
 src-tauri/target/
 src-tauri/gen/
 crates/tinyasr/target/
+wear/.gradle/
+wear/build/
+wear/native/target/
 .DS_Store
 Thumbs.db
 *.log

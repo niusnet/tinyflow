@@ -295,8 +295,8 @@ impl Default for VocabularyData {
                 },
                 DictionaryEntry {
                     id: Uuid::new_v4().to_string(),
-                    term: "TinyFlow".to_string(),
-                    aliases: vec!["tiny flow".to_string(), "tini flow".to_string()],
+                    term: "Higuaca".to_string(),
+                    aliases: vec!["iguaca".to_string(), "jiguaca".to_string()],
                     enabled: true,
                 },
                 DictionaryEntry {
@@ -548,7 +548,7 @@ mod tests {
     use chrono::Duration;
 
     fn temp_store(tag: &str) -> (PathBuf, Storage) {
-        let dir = std::env::temp_dir().join(format!("tinyflow_test_{tag}_{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("higuaca_test_{tag}_{}", uuid::Uuid::new_v4()));
         let store = Storage::new(dir.clone()).expect("create temp store");
         (dir, store)
     }
@@ -585,8 +585,8 @@ mod tests {
         let vocab = VocabularyData {
             dictionary: vec![DictionaryEntry {
                 id: "d1".into(),
-                term: "TinyFlow".into(),
-                aliases: vec!["tiny flow".into()],
+                term: "Higuaca".into(),
+                aliases: vec!["iguaca".into()],
                 enabled: true,
             }],
             snippets: vec![],

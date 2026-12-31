@@ -153,7 +153,7 @@ where
     fs::create_dir_all(&dir).map_err(|e| format!("Error creando carpeta LLM: {e}"))?;
 
     let client = reqwest::Client::builder()
-        .user_agent("TinyFlow/0.4 (embedded-llm)")
+        .user_agent("Higuaca/0.4 (embedded-llm)")
         .timeout(Duration::from_secs(900))
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;

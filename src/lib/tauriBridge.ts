@@ -98,11 +98,11 @@ let mockSettings: Settings = {
 let mockVocab: VocabularyData = {
   dictionary: [
     { id: "d1", term: "TinyASR", aliases: ["tiny asr", "tini asr"], enabled: true },
-    { id: "d2", term: "TinyFlow", aliases: ["tiny flow", "tini flow"], enabled: true },
+    { id: "d2", term: "Higuaca", aliases: ["iguaca", "jiguaca"], enabled: true },
     { id: "d3", term: "Tauri", aliases: ["tauri", "taury"], enabled: true },
   ],
   snippets: [
-    { id: "s1", trigger: "mi correo", replacement: "hola@tinyflow.app", enabled: true },
+    { id: "s1", trigger: "mi correo", replacement: "hola@example.com", enabled: true },
     {
       id: "s2",
       trigger: "saludo cordial",
@@ -116,8 +116,8 @@ let mockHistory: HistoryItem[] = [
   {
     id: "h1",
     timestamp: new Date(Date.now() - 1000 * 60 * 14).toISOString(),
-    raw_text: "eh hola equipo, hoy lanzamos la primera versión de tiny flow usando tiny asr local.",
-    final_text: "Hola equipo, hoy lanzamos la primera versión de TinyFlow usando TinyASR local.",
+    raw_text: "eh hola equipo, hoy lanzamos la primera versión de iguaca usando tiny asr local.",
+    final_text: "Hola equipo, hoy lanzamos la primera versión de Higuaca usando TinyASR local.",
     language: "es",
     model_file: "en-es-it-pt.tzf",
     duration_ms: 5200,
@@ -130,7 +130,7 @@ let mockHistory: HistoryItem[] = [
     id: "h2",
     timestamp: new Date(Date.now() - 1000 * 60 * 75).toISOString(),
     raw_text: "Please review the pull request before Friday and send notes to mi correo.",
-    final_text: "Please review the pull request before Friday and send notes to hola@tinyflow.app.",
+    final_text: "Please review the pull request before Friday and send notes to hola@example.com.",
     language: "en",
     model_file: "en-ru-uk.tzf",
     duration_ms: 4800,
@@ -144,7 +144,7 @@ let mockHistory: HistoryItem[] = [
 let mockSessions: SessionRecord[] = [
   {
     id: "sess-1",
-    title: "Revisión de lanzamiento TinyFlow",
+    title: "Revisión de lanzamiento Higuaca",
     created_at: new Date(Date.now() - 1000 * 60 * 42).toISOString(),
     source: "live_meeting",
     file_name: null,
@@ -293,7 +293,7 @@ function buildMockCatalog(): ModelCatalogOverview {
   const total_installed_bytes =
     core.reduce((s, c) => s + c.disk_bytes, 0) + packs.reduce((s, p) => s + p.disk_bytes, 0);
 
-  return { core, packs, total_installed_bytes, models_dir: "~/.local/share/tinyflow/models" };
+  return { core, packs, total_installed_bytes, models_dir: "~/.local/share/higuaca/models" };
 }
 
 function localPreviewCleanup(text: string): PipelineOutput {
@@ -1060,7 +1060,7 @@ export const api = {
       template_name: templateId === "action_items" ? "Tareas y acuerdos" : "Minuta ejecutiva",
       prompt_used: customPrompt || templateId,
       output_markdown:
-        "### Resumen (Vista previa)\n- Se revisó el avance de TinyFlow multiplataforma.\n- **Tareas:**\n  - [ ] **Tú**: Probar actualización Android y Windows 11.\n  - [ ] **Hablante 1**: Compartir minuta Markdown con el equipo.",
+        "### Resumen (Vista previa)\n- Se revisó el avance de Higuaca multiplataforma.\n- **Tareas:**\n  - [ ] **Tú**: Probar actualización Android y Windows 11.\n  - [ ] **Hablante 1**: Compartir minuta Markdown con el equipo.",
       provider_label: "IA Local (Vista previa)",
       model_name: mockSettings.active_local_llm_id || mockSettings.llm.model,
       created_at: new Date().toISOString(),

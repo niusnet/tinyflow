@@ -1941,6 +1941,38 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
 
 [[package]]
+name = "higuaca"
+version = "0.4.5"
+dependencies = [
+ "arboard",
+ "base64 0.22.1",
+ "candle-core",
+ "candle-nn",
+ "candle-transformers",
+ "chrono",
+ "cpal",
+ "dirs 5.0.1",
+ "enigo",
+ "env_logger",
+ "flate2",
+ "futures-util",
+ "jni",
+ "log",
+ "regex",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "symphonia",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-global-shortcut",
+ "tinyasr",
+ "tokio",
+ "tract-onnx",
+ "uuid",
+]
+
+[[package]]
 name = "html5ever"
 version = "0.40.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5180,38 +5212,6 @@ dependencies = [
 [[package]]
 name = "tinyasr"
 version = "0.1.0"
-
-[[package]]
-name = "tinyflow"
-version = "0.4.4"
-dependencies = [
- "arboard",
- "base64 0.22.1",
- "candle-core",
- "candle-nn",
- "candle-transformers",
- "chrono",
- "cpal",
- "dirs 5.0.1",
- "enigo",
- "env_logger",
- "flate2",
- "futures-util",
- "jni",
- "log",
- "regex",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "symphonia",
- "tauri",
- "tauri-build",
- "tauri-plugin-global-shortcut",
- "tinyasr",
- "tokio",
- "tract-onnx",
- "uuid",
-]
 
 [[package]]
 name = "tinystr"

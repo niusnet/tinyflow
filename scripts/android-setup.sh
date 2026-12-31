@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-echo "=== TinyFlow — Preparando proyecto Android (Tauri v2 + TinyASR ARM) ==="
+echo "=== Higuaca — Preparando proyecto Android (Tauri v2 + TinyASR ARM) ==="
 
 rustup target add aarch64-linux-android armv7-linux-androideabi
 
