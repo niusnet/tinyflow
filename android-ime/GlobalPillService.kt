@@ -15,7 +15,6 @@ import android.net.Uri
 import android.os.*
 import android.provider.Settings
 import android.view.*
-import android.view.accessibility.AccessibilityNodeInfo
 import android.view.animation.PathInterpolator
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -28,7 +27,6 @@ import kotlin.math.roundToInt
 /** Only a visible activity may arm the microphone foreground service. */
 fun MainActivity.controlPill(action: String): String {
     val intent = Intent(this, GlobalPillService::class.java)
-    if (action == "accessibility") startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
     if (action == "disable") {
         stopService(intent)
         return "off"
@@ -52,7 +50,7 @@ fun MainActivity.controlPill(action: String): String {
         }
         return "microphone"
     }
-    if (GlobalPillService.visible) return if (DictationInsertion.connected != null) "automatic" else "on"
+    if (GlobalPillService.visible) return "on"
     if (action == "enable") {
         startForegroundService(intent)
         return "starting"
@@ -88,7 +86,6 @@ class GlobalPillService : Service() {
     )
     @Volatile private var recorder: AudioRecord? = null
     private var processing = false
-    private var editor: AccessibilityNodeInfo? = null
     private var compact = false
     private var resize: ValueAnimator? = null
     private var snap: ValueAnimator? = null
@@ -324,7 +321,6 @@ class GlobalPillService : Service() {
             Toast.makeText(this, error, Toast.LENGTH_LONG).show()
             return
         }
-        editor = DictationInsertion.connected?.focusedEditor()
         try {
             val channel = AudioFormat.CHANNEL_IN_MONO
             val format = AudioFormat.ENCODING_PCM_16BIT
@@ -378,7 +374,6 @@ class GlobalPillService : Service() {
         if (recorder == null) return
         releaseMic()
         processing = true
-        if (cancel) editor = null
         action.isEnabled = false
         action.text = if (cancel) "Cancelando" else "Procesando"
         close.contentDescription = "Cerrar pastilla"
@@ -402,8 +397,7 @@ class GlobalPillService : Service() {
                 }
                 try {
                     requireNotNull(getSystemService(ClipboardManager::class.java)).setPrimaryClip(clip)
-                    val inserted = editor?.let { DictationInsertion.connected?.paste(it) } == true
-                    action.text = if (inserted) "Insertado ✓" else "Copiado ✓"
+                    action.text = "Copiado ✓"
                     main.postDelayed(resetLabel, 1800)
                 } catch (e: SecurityException) {
                     Toast.makeText(this, "Abre el historial de TinyFlow para copiar el dictado", Toast.LENGTH_LONG).show()
@@ -411,13 +405,11 @@ class GlobalPillService : Service() {
             } else if (state == "error" || state == "idle") {
                 Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
             }
-            if (!processing) editor = null
         }
     }
 
     override fun onDestroy() {
         visible = false
-        editor = null
         snap?.cancel()
         resize?.cancel()
         unregisterReceiver(screenOff)

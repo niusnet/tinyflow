@@ -57,9 +57,8 @@ function GlobalPillSettings() {
     };
   }, [busy, state]);
 
-  const automatic = state === "automatic";
-  const active = state === "on" || automatic;
-  const change = async (action: "enable" | "disable" | "status" | "accessibility") => {
+  const active = state === "on";
+  const change = async (action: "enable" | "disable" | "status") => {
     setBusy(true);
     try {
       setState(await api.globalPill(action));
@@ -83,17 +82,8 @@ function GlobalPillSettings() {
             : state === "error" ? "No se pudo conectar con Android. Revisa los permisos de TinyFlow."
             : "Toca la onda para compactar o expandir. Arrástrala para moverla. Cada dictado dura hasta 2 min."}
         </div>
-        <div className="row-sub">Cada dictado global reemplaza el portapapeles.</div>
+        <div className="row-sub">Cada dictado global reemplaza el portapapeles. Usa Pegar en la otra app.</div>
       </div>
-      {active && <div className="row-main" aria-live="polite">
-        <div className="row-title">{automatic ? "Inserción automática activa" : "Inserción automática opcional"}</div>
-        <div className="row-sub">{automatic
-          ? "Coloca el cursor antes de dictar. Si cambias de campo o la app no admite pegar, el texto queda copiado."
-          : "En Accesibilidad, activa «TinyFlow · Insertar dictado». Android permite leer la pantalla y actuar en ella. TinyFlow solo comprueba el campo activo para pegar el dictado, sin enviarlo."}</div>
-        <button className="btn btn-active-subtle" disabled={busy} onClick={() => change("accessibility")}>
-          {automatic ? "Gestionar en Accesibilidad" : "Abrir Accesibilidad"}
-        </button>
-      </div>}
       <button className={`btn ${active ? "" : "btn-primary"}`} disabled={!state || busy || state === "starting"} onClick={() => change(active ? "disable" : state === "error" ? "status" : "enable")}>
         {active ? "Desactivar pastilla" : state === "overlay" ? "Abrir permisos de Android" : state === "microphone" ? "Permitir micrófono"
           : state === "error" ? "Reintentar" : state === "off" ? "Activar pastilla" : "Conectando…"}

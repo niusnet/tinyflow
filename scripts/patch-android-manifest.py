@@ -46,25 +46,6 @@ if 'android:name=".GlobalPillService"' not in text:
     manifest_path.write_text(text, encoding="utf-8")
 
 native = Path(__file__).resolve().parent.parent / 'android-ime'
-if 'android:name=".DictationInsertion"' not in text:
-    text = text.replace('</application>', '''    <service android:name=".DictationInsertion"
-            android:label="TinyFlow · Insertar dictado" android:exported="true"
-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
-            <intent-filter>
-                <action android:name="android.accessibilityservice.AccessibilityService" />
-            </intent-filter>
-            <meta-data android:name="android.accessibilityservice" android:resource="@xml/dictation_insertion" />
-        </service>
-    </application>''', 1)
-    manifest_path.write_text(text, encoding="utf-8")
-
-res = manifest_path.parent / 'res'
-(res / 'xml').mkdir(parents=True, exist_ok=True)
-(res / 'values').mkdir(parents=True, exist_ok=True)
-(res / 'xml/dictation_insertion.xml').write_bytes((native / 'dictation_insertion.xml').read_bytes())
-(res / 'values/dictation_insertion.xml').write_text('''<resources>
-    <string name="dictation_insertion_description">Comprueba el campo activo al iniciar y terminar el dictado para pegar el texto en el cursor. No envía mensajes ni guarda el contenido del campo.</string>
-</resources>''', encoding='utf-8')
 
 # Patch generated MainActivity.kt so Android 15+ (SDK 35) edge-to-edge never overlaps
 # the top status bar, display cutout, IME keyboard, or bottom 3-button/gesture navigation bar.
@@ -122,6 +103,5 @@ class MainActivity : TauriActivity() {{
 }}
 """
     activity_path.write_text(patched, encoding="utf-8")
-    for name in ('GlobalPillService.kt', 'DictationInsertion.kt'):
-        activity_path.with_name(name).write_bytes((native / name).read_bytes())
+    activity_path.with_name('GlobalPillService.kt').write_bytes((native / 'GlobalPillService.kt').read_bytes())
     print(f"Patched safe system-bar WindowInsets in {activity_path}")

@@ -391,10 +391,10 @@ export async function listenEvent<T>(
   };
 }
 
-export type GlobalPillState = "overlay" | "microphone" | "off" | "starting" | "on" | "automatic";
+export type GlobalPillState = "overlay" | "microphone" | "off" | "starting" | "on";
 
 export const api = {
-  globalPill: (action: "status" | "enable" | "disable" | "accessibility") =>
+  globalPill: (action: "status" | "enable" | "disable") =>
     tauriInvoke<GlobalPillState>("global_pill", { action }),
   async getPlatformInfo(): Promise<PlatformInfo> {
     if (isTauriRuntime()) return tauriInvoke("get_platform_info");

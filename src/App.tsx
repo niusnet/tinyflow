@@ -440,7 +440,7 @@ function MainStudio() {
           </div>
           <div>
             <div className="brand-title">TinyFlow</div>
-            <div className="brand-sub">v0.4.2 · local</div>
+            <div className="brand-sub">v0.4.3 · local</div>
           </div>
         </div>
 
