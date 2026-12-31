@@ -1,3 +1,5 @@
+#[cfg(target_os = "android")]
+mod android_pill;
 pub mod audio;
 pub mod audio_file;
 pub mod catalog;
@@ -154,6 +156,10 @@ fn emit_status(app: &AppHandle, status: DictationStatusEvent) {
         && let Ok(mut cur) = state.current_status.lock() {
             *cur = status.clone();
         }
+    #[cfg(target_os = "android")]
+    if status.mode == "overlay" {
+        android_pill::notify(&status);
+    }
     let _ = app.emit("dictation-status", status);
 }
 
@@ -223,6 +229,11 @@ fn begin_dictation_session(
 ) -> Result<(), String> {
     let state = app.state::<AppState>();
 
+    #[cfg(target_os = "android")]
+    let _start = android_pill::CAPTURE.lock().map_err(|_| "Error de captura")?;
+    #[cfg(target_os = "android")]
+    android_pill::check_available(&state)?;
+
     {
         let guard = state.active.lock().map_err(|_| "State lock error")?;
         if guard.is_some() {
@@ -242,7 +253,7 @@ fn begin_dictation_session(
         .clone();
 
     let installed = model_manager::installed_packs(&state.storage.models_dir());
-    if installed.is_empty() {
+    if installed.is_empty() && settings.asr_engine == AsrEngineKind::TinyAsr {
         let msg = "Descarga al menos un idioma en 'Idiomas' para empezar a dictar.".to_string();
         position_and_show_pill(app);
         emit_status(
@@ -393,6 +404,15 @@ fn begin_dictation_session(
             )
         };
 
+        // Model initialization can fail before the Android recorder has stopped.
+        #[cfg(target_os = "android")]
+        if result.is_err()
+            && let Some(state) = app_handle.try_state::<AppState>()
+            && let Ok(mut active) = state.active.lock()
+            && active.as_ref().is_some_and(|s| Arc::ptr_eq(&s.cancelled, &cancelled))
+        {
+            active.take();
+        }
         if cancelled.load(Ordering::Relaxed) {
             emit_status(
                 &app_handle,
@@ -569,6 +589,10 @@ fn begin_meeting_session(
     use_native_audio: bool,
 ) -> Result<(), String> {
     let state = app.state::<AppState>();
+    #[cfg(target_os = "android")]
+    let _start = android_pill::CAPTURE.lock().map_err(|_| "Error de captura")?;
+    #[cfg(target_os = "android")]
+    android_pill::check_available(&state)?;
     {
         let guard = state
             .active_meeting
@@ -928,6 +952,17 @@ fn get_platform_info() -> PlatformInfo {
 }
 
 #[tauri::command]
+async fn global_pill(window: tauri::WebviewWindow, action: String) -> Result<String, String> {
+    #[cfg(target_os = "android")]
+    return android_pill::control(window, action).await;
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (window, action);
+        Err("Solo disponible en Android".into())
+    }
+}
+
+#[tauri::command]
 fn get_settings(state: State<'_, AppState>) -> Result<Settings, String> {
     state
         .settings
@@ -1225,6 +1260,7 @@ fn push_pcm_chunk(
         .lock()
         .map_err(|_| "Active dictation lock error".to_string())?;
     if let Some(active) = guard.as_ref()
+        && active.mode != "overlay"
         && let Some(tx) = active.pcm_tx.as_ref() {
             let _ = tx.send(pcm_16k);
         }
@@ -1862,6 +1898,8 @@ pub fn run() {
             let initial_shortcut = cfg.shortcut;
             let initial_meeting = cfg.meeting_shortcut;
             app.manage(AppState::new(storage));
+            #[cfg(target_os = "android")]
+            let _ = android_pill::APP.set(app.handle().clone());
 
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             {
@@ -1881,6 +1919,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_platform_info,
+            global_pill,
             get_settings,
             save_settings,
             get_vocabulary,

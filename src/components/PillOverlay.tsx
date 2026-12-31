@@ -1,151 +1,124 @@
-import { useEffect, useState } from "react";
-import { Check, Loader2, X, AlertCircle } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { AlertCircle, AudioLines, Check, Loader2, Square, X } from "lucide-react";
 import { api, listenEvent } from "../lib/tauriBridge";
-import type {
-  AudioLevelEvent,
-  DictationStatusEvent,
-  PartialTranscriptEvent,
-} from "../lib/types";
+import type { AudioLevelEvent, DictationStatusEvent, PartialTranscriptEvent, Settings } from "../lib/types";
 
 const IDLE_BARS = [0.18, 0.28, 0.42, 0.56, 0.72, 0.85, 0.72, 0.56, 0.42, 0.28, 0.22, 0.16];
 
 export function PillOverlay() {
   const [status, setStatus] = useState<DictationStatusEvent>({
-    state: "listening",
-    mode: "hold",
-    language: "es",
-    message: null,
-    final_text: null,
+    state: "idle", mode: "hold", language: "es", message: null, final_text: null,
   });
-  const [bars, setBars] = useState<number[]>(IDLE_BARS);
-  const [partial, setPartial] = useState<PartialTranscriptEvent | null>(null);
+  const [theme, setTheme] = useState<Settings["theme"]>("dark");
+  const [bars, setBars] = useState(IDLE_BARS);
+  const [preview, setPreview] = useState("");
 
   useEffect(() => {
     document.documentElement.classList.add("pill-mode");
-
-    let unlisteners: Array<() => void> = [];
-    void (async () => {
-      try {
-        const cur = await api.getDictationStatus();
-        setStatus(cur);
-      } catch {
-        // Ignore on first paint
-      }
-      const u1 = await listenEvent<DictationStatusEvent>("dictation-status", (ev) => {
+    let pendingStatus = true;
+    let pendingTheme = true;
+    const subscriptions = [
+      listenEvent<Settings>("settings-updated", (ev) => {
+        pendingTheme = false;
+        setTheme(ev.theme);
+      }),
+      listenEvent<DictationStatusEvent>("dictation-status", (ev) => {
+        pendingStatus = false;
         setStatus(ev);
         if (ev.state === "listening") {
-          setPartial(null);
+          setPreview("");
+          setBars(IDLE_BARS);
         }
-      });
-      const u2 = await listenEvent<AudioLevelEvent>("audio-level", (ev) => {
-        if (ev.bars.length > 0) setBars(ev.bars);
-      });
-      const u3 = await listenEvent<PartialTranscriptEvent>("dictation-partial", (ev) => {
-        setPartial(ev);
-      });
-      unlisteners = [u1, u2, u3];
-    })();
-
+      }),
+      listenEvent<AudioLevelEvent>("audio-level", (ev) => {
+        if (ev.bars.length) setBars(ev.bars);
+      }),
+      listenEvent<PartialTranscriptEvent>("dictation-partial", (ev) => setPreview(ev.full_preview)),
+    ];
+    void api.getDictationStatus().then((cur) => { if (pendingStatus) setStatus(cur); }).catch(console.error);
+    void api.getSettings().then((cur) => { if (pendingTheme) setTheme(cur.theme); }).catch(console.error);
     return () => {
+      pendingStatus = pendingTheme = false;
       document.documentElement.classList.remove("pill-mode");
-      unlisteners.forEach((fn) => fn());
+      subscriptions.forEach((sub) => void sub.then((off) => off()));
     };
   }, []);
 
-  const modeBadge =
-    status.mode === "locked"
-      ? "MANOS LIBRES"
-      : status.mode === "hold"
-        ? "MANTÉN"
-        : "DICTANDO";
+  return (
+    <div className="pill-viewport" data-theme={theme} data-tauri-drag-region>
+      <DictationPill status={status} bars={bars} preview={preview} onCancel={api.cancelDictation} />
+    </div>
+  );
+}
 
-  const isWaveState = status.state === "listening" || status.state === "idle";
+interface PillProps {
+  status: DictationStatusEvent;
+  bars: number[];
+  preview: string;
+  onCancel: () => void;
+  onStop?: () => void;
+}
 
-  const caption =
-    status.state === "error"
-      ? status.message || "Error de dictado"
-      : status.state === "processing"
-        ? status.message || "Refinando con TinyASR..."
-        : status.state === "done"
-          ? status.final_text || "Texto insertado"
-          : partial?.full_preview ||
-            status.message ||
-            (status.state === "listening"
-              ? "Escuchando..."
-              : "Mantén pulsado el atajo para dictar...");
-
-  const stateLabel =
-    status.state === "listening"
-      ? modeBadge
-      : status.state === "processing"
-        ? "PROCESANDO"
-        : status.state === "done"
-          ? "PEGADO"
-          : status.state === "idle"
-            ? "LISTO"
-            : "ERROR";
+export function DictationPill({ status, bars, preview, onCancel, onStop }: PillProps) {
+  const { state, mode, language, message, final_text } = status;
+  const listening = state === "listening";
+  const labels = {
+    idle: "Listo",
+    listening: mode === "locked" ? "Manos libres" : "Escuchando",
+    processing: "Procesando",
+    done: "Dictado listo",
+    error: "Error de dictado",
+  };
+  const captions = {
+    idle: message || "Mantén pulsado el atajo para dictar",
+    listening: preview || message || (mode === "hold" ? "Suelta el atajo para terminar" : "Habla ahora…"),
+    processing: message || "Terminando la transcripción…",
+    done: final_text || "Transcripción completada",
+    error: message || "No se pudo transcribir el audio",
+  };
+  const caption = captions[state];
+  const line = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = line.current;
+    if (!el) return;
+    const followSpeech = () => {
+      el.scrollLeft = listening && preview ? el.scrollWidth : 0;
+      el.classList.toggle("has-prefix", el.scrollLeft > 0);
+    };
+    followSpeech();
+    window.addEventListener("resize", followSpeech);
+    return () => window.removeEventListener("resize", followSpeech);
+  }, [caption, listening, preview]);
 
   return (
-    <div className="pill-viewport" data-tauri-drag-region>
-      <div className="pill-capsule" data-tauri-drag-region>
-        {isWaveState && (
-          <div className="pill-wave" aria-hidden="true">
-            {bars.slice(0, 10).map((level, idx) => (
-              <span
-                key={idx}
-                style={{
-                  height: `${Math.round(5 + level * 22)}px`,
-                  opacity: status.state === "listening" ? 0.55 + level * 0.45 : 0.45,
-                }}
-              />
-            ))}
-          </div>
-        )}
-
-        {status.state === "processing" && (
-          <Loader2
-            size={18}
-            color="#d98a2b"
-            style={{ animation: "spin 1s linear infinite", flexShrink: 0 }}
-          />
-        )}
-
-        {status.state === "done" && (
-          <Check size={18} color="#2ea06c" style={{ flexShrink: 0 }} />
-        )}
-
-        {status.state === "error" && (
-          <AlertCircle size={18} color="#e85d3f" style={{ flexShrink: 0 }} />
-        )}
-
-        <div className="pill-body" data-tauri-drag-region>
-          <div className="pill-caption" title={caption}>
-            {caption}
-          </div>
-          <div className="pill-sub">
-            <span>{status.language.toUpperCase()}</span>
-            <span>·</span>
-            <span>{stateLabel}</span>
-          </div>
-        </div>
-
-        {isWaveState && (
-          <button
-            className="pill-close"
-            title="Cancelar dictado"
-            onClick={() => void api.cancelDictation()}
-          >
-            <X size={13} />
-          </button>
-        )}
+    <div className="pill-capsule" data-state={state} data-tauri-drag-region>
+      <div className="pill-signal" aria-hidden="true">
+        {listening && bars.slice(0, 12).map((level, i) => (
+          <span key={i} style={{ height: 4 + level * 24 }} />
+        ))}
+        {state === "idle" && <AudioLines />}
+        {state === "processing" && <Loader2 />}
+        {state === "done" && <Check />}
+        {state === "error" && <AlertCircle />}
       </div>
-
-      <style>{`
-        @keyframes spin {
-          from { transform: rotate(0deg); }
-          to { transform: rotate(360deg); }
-        }
-      `}</style>
+      <div className="pill-body" data-tauri-drag-region>
+        <div className="pill-sub" role="status" data-tauri-drag-region>
+          {labels[state]} <span>{language.toUpperCase()}</span>
+        </div>
+        <div ref={line} className="pill-caption" title={caption} data-tauri-drag-region>{caption}</div>
+      </div>
+      {listening && (
+        <>
+          <button className="pill-close" aria-label="Cancelar dictado" title="Cancelar dictado" onClick={onCancel}>
+            <X size={18} />
+          </button>
+          {onStop && (
+            <button className="pill-stop" aria-label="Detener dictado" title="Detener dictado" onClick={onStop}>
+              <Square size={16} fill="currentColor" />
+            </button>
+          )}
+        </>
+      )}
     </div>
   );
 }

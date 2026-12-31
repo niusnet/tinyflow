@@ -16,11 +16,15 @@ permissions = [
     "android.permission.MODIFY_AUDIO_SETTINGS",
     "android.permission.INTERNET",
     "android.permission.VIBRATE",
+    "android.permission.SYSTEM_ALERT_WINDOW",
+    "android.permission.FOREGROUND_SERVICE",
+    "android.permission.FOREGROUND_SERVICE_MICROPHONE",
+    "android.permission.POST_NOTIFICATIONS",
 ]
 
 lines = []
 for perm in permissions:
-    if perm not in text:
+    if f'"{perm}"' not in text:
         lines.append(f'    <uses-permission android:name="{perm}" />')
 
 if "android.hardware.microphone" not in text:
@@ -33,6 +37,34 @@ if lines:
     print(f"Added {len(lines)} permission/feature entry(ies) to {manifest_path}")
 else:
     print(f"All permissions already present in {manifest_path}")
+
+if 'android:name=".GlobalPillService"' not in text:
+    text = text.replace('</application>', '''    <service android:name=".GlobalPillService"
+            android:exported="false" android:stopWithTask="true"
+            android:foregroundServiceType="microphone" />
+    </application>''', 1)
+    manifest_path.write_text(text, encoding="utf-8")
+
+native = Path(__file__).resolve().parent.parent / 'android-ime'
+if 'android:name=".DictationInsertion"' not in text:
+    text = text.replace('</application>', '''    <service android:name=".DictationInsertion"
+            android:label="TinyFlow · Insertar dictado" android:exported="true"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/dictation_insertion" />
+        </service>
+    </application>''', 1)
+    manifest_path.write_text(text, encoding="utf-8")
+
+res = manifest_path.parent / 'res'
+(res / 'xml').mkdir(parents=True, exist_ok=True)
+(res / 'values').mkdir(parents=True, exist_ok=True)
+(res / 'xml/dictation_insertion.xml').write_bytes((native / 'dictation_insertion.xml').read_bytes())
+(res / 'values/dictation_insertion.xml').write_text('''<resources>
+    <string name="dictation_insertion_description">Comprueba el campo activo al iniciar y terminar el dictado para pegar el texto en el cursor. No envía mensajes ni guarda el contenido del campo.</string>
+</resources>''', encoding='utf-8')
 
 # Patch generated MainActivity.kt so Android 15+ (SDK 35) edge-to-edge never overlaps
 # the top status bar, display cutout, IME keyboard, or bottom 3-button/gesture navigation bar.
@@ -54,6 +86,9 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 
 class MainActivity : TauriActivity() {{
+  @androidx.annotation.Keep
+  fun globalPill(action: String): String = controlPill(action)
+
   override fun onCreate(savedInstanceState: Bundle?) {{
     super.onCreate(savedInstanceState)
 
@@ -87,4 +122,6 @@ class MainActivity : TauriActivity() {{
 }}
 """
     activity_path.write_text(patched, encoding="utf-8")
+    for name in ('GlobalPillService.kt', 'DictationInsertion.kt'):
+        activity_path.with_name(name).write_bytes((native / name).read_bytes())
     print(f"Patched safe system-bar WindowInsets in {activity_path}")

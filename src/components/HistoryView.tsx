@@ -75,7 +75,7 @@ export function HistoryView({
       <div className="section-bar">
         <span className="section-title">Historial ({history.length})</span>
         {history.length > 0 && (
-          <button className="btn btn-xs btn-danger" onClick={onClearAll}>
+          <button className="btn btn-xs btn-danger" aria-label="Vaciar historial" onClick={onClearAll}>
             Vaciar
           </button>
         )}
@@ -98,6 +98,7 @@ export function HistoryView({
               className="input"
               style={{ padding: "5px 9px 5px 28px", fontSize: 12.5 }}
               placeholder="Buscar en dictados..."
+              aria-label="Buscar en dictados"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
@@ -108,6 +109,7 @@ export function HistoryView({
               className="select"
               style={{ width: 96, padding: "5px 8px", fontSize: 12.5, flexShrink: 0 }}
               value={langFilter}
+              aria-label="Filtrar por idioma"
               onChange={(e) => setLangFilter(e.target.value)}
             >
               <option value="all">Todos</option>
@@ -194,6 +196,7 @@ export function HistoryView({
                     {isMobile && (
                       <button
                         className="btn btn-xs btn-ghost"
+                        aria-label="Compartir dictado del historial"
                         onClick={() => void handleShare(item)}
                       >
                         <Share2 size={12} />

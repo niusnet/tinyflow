@@ -1,5 +1,6 @@
-import { useState } from "react";
-import { api } from "../lib/tauriBridge";
+import { useEffect, useState } from "react";
+import { AudioLines, BookOpen, Moon, Settings2, SlidersHorizontal, Sparkles, Sun } from "lucide-react";
+import { api, type GlobalPillState } from "../lib/tauriBridge";
 import type {
   AudioDeviceInfo,
   DiarizationApiProvider,
@@ -30,6 +31,76 @@ interface SettingsViewProps {
 
 const SHORTCUT_PRESETS = ["Ctrl+Shift+Space", "Alt+Space", "Alt+D", "F8"];
 const MEETING_PRESETS = ["Ctrl+Shift+M", "Alt+M", "Ctrl+Alt+R", "F9"];
+
+function GlobalPillSettings() {
+  const [state, setState] = useState<GlobalPillState | "error" | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (busy) return;
+    let disposed = false;
+    const refresh = () => {
+      if (document.hidden) return;
+      api.globalPill("status").then(
+        next => { if (!disposed) setState(next); },
+        () => { if (!disposed) setState("error"); },
+      );
+    };
+    if (!state) refresh();
+    const timer = window.setInterval(refresh, state === "starting" ? 400 : 2500);
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [busy, state]);
+
+  const automatic = state === "automatic";
+  const active = state === "on" || automatic;
+  const change = async (action: "enable" | "disable" | "status" | "accessibility") => {
+    setBusy(true);
+    try {
+      setState(await api.globalPill(action));
+    } catch {
+      setState("error");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section className="section-block preferences">
+      <div className="section-bar">
+        <span className="section-title">Pastilla global</span>
+        <AudioLines size={20} color="var(--signal-rec)" />
+      </div>
+      <div className="row-main" aria-live="polite">
+        <div className="row-title">{active ? "Activa sobre otras apps" : "Dicta sin cambiar de app"}</div>
+        <div className="row-sub">
+          {state === "overlay" ? "En Android, elige TinyFlow, permite mostrar sobre otras apps y vuelve aquí."
+            : state === "microphone" ? "Permite el acceso al micrófono. Solo se enciende al tocar Dictar."
+            : state === "error" ? "No se pudo conectar con Android. Revisa los permisos de TinyFlow."
+            : "Toca la onda para compactar o expandir. Arrástrala para moverla. Cada dictado dura hasta 2 min."}
+        </div>
+        <div className="row-sub">Cada dictado global reemplaza el portapapeles.</div>
+      </div>
+      {active && <div className="row-main" aria-live="polite">
+        <div className="row-title">{automatic ? "Inserción automática activa" : "Inserción automática opcional"}</div>
+        <div className="row-sub">{automatic
+          ? "Coloca el cursor antes de dictar. Si cambias de campo o la app no admite pegar, el texto queda copiado."
+          : "En Accesibilidad, activa «TinyFlow · Insertar dictado». Android permite leer la pantalla y actuar en ella. TinyFlow solo comprueba el campo activo para pegar el dictado, sin enviarlo."}</div>
+        <button className="btn btn-active-subtle" disabled={busy} onClick={() => change("accessibility")}>
+          {automatic ? "Gestionar en Accesibilidad" : "Abrir Accesibilidad"}
+        </button>
+      </div>}
+      <button className={`btn ${active ? "" : "btn-primary"}`} disabled={!state || busy || state === "starting"} onClick={() => change(active ? "disable" : state === "error" ? "status" : "enable")}>
+        {active ? "Desactivar pastilla" : state === "overlay" ? "Abrir permisos de Android" : state === "microphone" ? "Permitir micrófono"
+          : state === "error" ? "Reintentar" : state === "off" ? "Activar pastilla" : "Conectando…"}
+      </button>
+    </section>
+  );
+}
 
 export function SettingsView({
   settings,
@@ -85,7 +156,7 @@ export function SettingsView({
     <>
       <div className="view-head">
         <div>
-          <h1>Ajustes</h1>
+          <h1><SlidersHorizontal size={22} className="mobile-icon" />Ajustes</h1>
           {platform && (
             <div className="view-head-meta mono">
               {platform.os} · {platform.arch} · TinyASR v{platform.tinyasr_version}
@@ -94,30 +165,37 @@ export function SettingsView({
         </div>
       </div>
 
-      {/* Unified Underline Sub-Navigation */}
-      <div className="tab-strip">
+      <div className="tab-strip" role="group" aria-label="Secciones de ajustes">
         <button
+          aria-pressed={subTab === "general"}
           className={`tab-btn ${subTab === "general" ? "active" : ""}`}
           onClick={() => setSubTab("general")}
         >
+          <Settings2 className="mobile-icon" size={17} />
           General
         </button>
         <button
+          aria-pressed={subTab === "audio"}
           className={`tab-btn ${subTab === "audio" ? "active" : ""}`}
           onClick={() => setSubTab("audio")}
         >
-          Audio y Hablantes
+          <AudioLines className="mobile-icon" size={17} />
+          Audio y hablantes
         </button>
         <button
+          aria-pressed={subTab === "pipeline"}
           className={`tab-btn ${subTab === "pipeline" ? "active" : ""}`}
           onClick={() => setSubTab("pipeline")}
         >
+          <Sparkles className="mobile-icon" size={17} />
           Limpieza e IA
         </button>
         <button
+          aria-pressed={subTab === "vocabulary"}
           className={`tab-btn ${subTab === "vocabulary" ? "active" : ""}`}
           onClick={() => setSubTab("vocabulary")}
         >
+          <BookOpen className="mobile-icon" size={17} />
           Diccionario
           <span className="tab-count">
             {vocabulary.dictionary.length + vocabulary.snippets.length}
@@ -128,6 +206,7 @@ export function SettingsView({
       {/* SUB-TAB 1: General & Hotkeys */}
       {subTab === "general" && (
         <>
+          {platform?.os === "android" && <GlobalPillSettings />}
           {!isMobile && (
             <section className="section-block">
               <span className="section-title">Atajos globales</span>
@@ -262,15 +341,18 @@ export function SettingsView({
             </section>
           )}
 
-          <section className="section-block">
-            <span className="section-title">Comportamiento y apariencia</span>
+          <section className="section-block preferences">
+            <span className="section-title">Preferencias</span>
             <div className="hairline-list">
               <div className="hairline-row">
                 <div className="row-main">
-                  <div className="row-title">Copiar automáticamente al terminar</div>
-                  <div className="row-sub">Aplica a dictados, sesiones y archivos subidos.</div>
+                  <div className="row-title">Copiar al terminar</div>
+                  <div className="row-sub">Copia el texto de dictados, sesiones y archivos al portapapeles.</div>
                 </div>
                 <button
+                  role="switch"
+                  aria-checked={settings.auto_copy_transcript}
+                  aria-label="Copiar al terminar"
                   className={`toggle ${settings.auto_copy_transcript ? "on" : ""}`}
                   onClick={() =>
                     onUpdate({ auto_copy_transcript: !settings.auto_copy_transcript })
@@ -317,17 +399,21 @@ export function SettingsView({
                 <div className="row-main">
                   <div className="row-title">Tema</div>
                 </div>
-                <div className="segmented">
+                <div className="segmented theme-picker" role="group" aria-label="Tema">
                   <button
+                    aria-pressed={settings.theme === "dark"}
                     className={settings.theme === "dark" ? "active" : ""}
                     onClick={() => onUpdate({ theme: "dark" })}
                   >
+                    <Moon className="mobile-icon" size={16} />
                     Oscuro
                   </button>
                   <button
+                    aria-pressed={settings.theme === "light"}
                     className={settings.theme === "light" ? "active" : ""}
                     onClick={() => onUpdate({ theme: "light" })}
                   >
+                    <Sun className="mobile-icon" size={16} />
                     Claro
                   </button>
                 </div>
@@ -351,6 +437,7 @@ export function SettingsView({
                 <select
                   className="select"
                   style={{ maxWidth: 260 }}
+                  aria-label="Micrófono"
                   value={settings.microphone ?? ""}
                   onChange={(e) => onUpdate({ microphone: e.target.value || null })}
                 >
@@ -424,8 +511,8 @@ export function SettingsView({
             <div className="hairline-list">
               <div className="hairline-row">
                 <div className="row-main">
-                  <div className="row-title">Motor de diarización</div>
-                  <div className="row-sub">WeSpeaker ONNX local, acústico ligero o API externa.</div>
+                  <div className="row-title">Método de detección</div>
+                  <div className="row-sub">Neural y Ligero funcionan en el dispositivo. La API usa un servicio externo.</div>
                 </div>
                 <div className="segmented">
                   {(
@@ -437,6 +524,7 @@ export function SettingsView({
                   ).map(([mode, label]) => (
                     <button
                       key={mode}
+                      aria-pressed={settings.diarization_mode === mode}
                       className={settings.diarization_mode === mode ? "active" : ""}
                       onClick={() => onUpdate({ diarization_mode: mode })}
                     >
@@ -454,6 +542,7 @@ export function SettingsView({
                   {[2, 4, 6, 8].map((n) => (
                     <button
                       key={n}
+                      aria-pressed={settings.diarization_max_speakers === n}
                       className={settings.diarization_max_speakers === n ? "active" : ""}
                       onClick={() => onUpdate({ diarization_max_speakers: n })}
                     >
@@ -476,6 +565,7 @@ export function SettingsView({
                       ).map(([prov, label]) => (
                         <button
                           key={prov}
+                          aria-pressed={settings.diarization_api.provider === prov}
                           className={settings.diarization_api.provider === prov ? "active" : ""}
                           onClick={() =>
                             updateDiarApi({
@@ -494,16 +584,18 @@ export function SettingsView({
                   </div>
                   <div className="form-grid-2">
                     <div>
-                      <label className="field-label">Endpoint</label>
+                      <label className="field-label" htmlFor="speaker-endpoint">URL del servicio</label>
                       <input
+                        id="speaker-endpoint"
                         className="input mono"
                         value={settings.diarization_api.endpoint}
                         onChange={(e) => updateDiarApi({ endpoint: e.target.value })}
                       />
                     </div>
                     <div>
-                      <label className="field-label">API Key</label>
+                      <label className="field-label" htmlFor="speaker-key">Clave de API</label>
                       <input
+                        id="speaker-key"
                         type="password"
                         className="input mono"
                         value={settings.diarization_api.api_key}
@@ -525,6 +617,9 @@ export function SettingsView({
                   <div className="row-sub">Divide dictados largos en párrafos legibles.</div>
                 </div>
                 <button
+                  role="switch"
+                  aria-checked={settings.use_tinypar}
+                  aria-label="Párrafos automáticos"
                   className={`toggle ${settings.use_tinypar ? "on" : ""}`}
                   onClick={() => onUpdate({ use_tinypar: !settings.use_tinypar })}
                 />
@@ -538,6 +633,7 @@ export function SettingsView({
                   {[1, 2, 4].map((b) => (
                     <button
                       key={b}
+                      aria-pressed={settings.beam_size === b}
                       className={settings.beam_size === b ? "active" : ""}
                       onClick={() => onUpdate({ beam_size: b })}
                     >
@@ -555,6 +651,7 @@ export function SettingsView({
                   {[1, 2, 4, 6].map((t) => (
                     <button
                       key={t}
+                      aria-pressed={settings.threads === t}
                       className={settings.threads === t ? "active" : ""}
                       onClick={() => onUpdate({ threads: t })}
                     >

@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Download, ExternalLink, Search, Trash2 } from "lucide-react";
+import { Download, ExternalLink, Layers, Search, Trash2 } from "lucide-react";
 import { api } from "../lib/tauriBridge";
 import type {
   AsrEngineKind,
@@ -253,12 +253,19 @@ export function ModelsView({
 
   const tinylidInstalled = catalog.core.some((c) => c.id === "tinylid" && c.installed);
   const totalBytes = catalog.total_installed_bytes + totalHfBytes + totalLocalLlmBytes;
+  const tabs: { id: ModelsEngineTab; label: string; count?: number }[] = [
+    { id: "tiny_asr", label: "TinyASR", count: catalog.packs.filter((p) => p.installed).length },
+    { id: "whisper", label: "Whisper", count: whisperModels.length },
+    { id: "moonshine", label: "Moonshine", count: moonshineModels.length },
+    { id: "hf_hub", label: "Hugging Face" },
+    { id: "local_llm", label: "IA Local (GGUF)", count: localLlms.filter((m) => m.installed).length },
+  ];
 
   return (
     <>
       <div className="view-head">
         <div>
-          <h1>Modelos</h1>
+          <h1><Layers className="mobile-icon" size={22} />Modelos</h1>
           <div className="view-head-meta">
             Motor activo: {engineDisplayName(settings.asr_engine)}
             {settings.asr_engine === "tiny_asr"
@@ -281,48 +288,25 @@ export function ModelsView({
         </div>
       </div>
 
-      {/* Underline Tab Bar */}
+      <label className="model-picker">
+        Catálogo
+        <select className="select" value={engineTab} onChange={(e) => setEngineTab(e.target.value as ModelsEngineTab)}>
+          {tabs.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+        </select>
+      </label>
       <div className="tab-strip">
-        <button
-          className={`tab-btn ${engineTab === "tiny_asr" ? "active" : ""}`}
-          onClick={() => setEngineTab("tiny_asr")}
-        >
-          TinyASR
-          <span className="tab-count">{catalog.packs.filter((p) => p.installed).length}</span>
-        </button>
-        <button
-          className={`tab-btn ${engineTab === "whisper" ? "active" : ""}`}
-          onClick={() => setEngineTab("whisper")}
-        >
-          Whisper
-          <span className="tab-count">{whisperModels.length}</span>
-        </button>
-        <button
-          className={`tab-btn ${engineTab === "moonshine" ? "active" : ""}`}
-          onClick={() => setEngineTab("moonshine")}
-        >
-          Moonshine
-          <span className="tab-count">{moonshineModels.length}</span>
-        </button>
-        <button
-          className={`tab-btn ${engineTab === "hf_hub" ? "active" : ""}`}
-          onClick={() => setEngineTab("hf_hub")}
-        >
-          Hugging Face
-        </button>
-        <button
-          className={`tab-btn ${engineTab === "local_llm" ? "active" : ""}`}
-          onClick={() => setEngineTab("local_llm")}
-        >
-          IA Local (GGUF)
-          <span className="tab-count">{localLlms.filter((m) => m.installed).length}</span>
-        </button>
+        {tabs.map(({ id, label, count }) => (
+          <button key={id} className={`tab-btn ${engineTab === id ? "active" : ""}`} onClick={() => setEngineTab(id)}>
+            {label}
+            {count !== undefined && <span className="tab-count">{count}</span>}
+          </button>
+        ))}
       </div>
 
       {/* TAB 1: TinyASR */}
       {engineTab === "tiny_asr" && (
         <>
-          <section className="section-block">
+          <section className="section-block language-card">
             <div className="section-bar">
               <span className="section-title">Idioma activo</span>
               {settings.asr_engine !== "tiny_asr" && (
@@ -338,6 +322,7 @@ export function ModelsView({
             <div className="chip-row">
               <button
                 className={`btn btn-sm ${settings.language === "auto" ? "btn-primary" : ""}`}
+                aria-pressed={settings.language === "auto"}
                 onClick={() => {
                   if (!tinylidInstalled) onDownload("tinylid");
                   onSelectLanguage("auto");
@@ -351,6 +336,7 @@ export function ModelsView({
               {installedLanguages.map((lang) => (
                 <button
                   key={lang.code}
+                  aria-pressed={settings.language === lang.code}
                   className={`btn btn-sm ${settings.language === lang.code ? "btn-primary" : ""}`}
                   onClick={() => {
                     onSelectLanguage(lang.code);
@@ -368,7 +354,7 @@ export function ModelsView({
             </div>
           </section>
 
-          <section className="section-block">
+          <section className={`section-block ${catalog.core.every((m) => !m.required || m.installed) ? "modules-ready" : ""}`}>
             <span className="section-title">Módulos base</span>
             <div className="hairline-list">
               {catalog.core.map((mod) => {
@@ -409,7 +395,7 @@ export function ModelsView({
                           <Trash2 size={13} />
                         </button>
                       ) : (
-                        <button className="btn btn-sm" onClick={() => onDownload(mod.id)}>
+                        <button className="btn btn-sm" aria-label={`Descargar ${mod.name}`} onClick={() => onDownload(mod.id)}>
                           <Download size={13} />
                           Descargar
                         </button>
@@ -424,7 +410,7 @@ export function ModelsView({
           <section className="section-block">
             <div className="section-bar">
               <span className="section-title">Paquetes de idioma ({catalog.packs.length})</span>
-              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+              <div className="pack-filters" style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
                 <div style={{ position: "relative", width: 200 }}>
                   <Search
                     size={13}
@@ -440,12 +426,14 @@ export function ModelsView({
                     className="input"
                     style={{ padding: "5px 9px 5px 28px", fontSize: 12.5 }}
                     placeholder="Buscar idioma..."
+                    aria-label="Buscar idioma"
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
                   />
                 </div>
                 <button
                   className={`btn btn-xs ${onlyInstalled ? "btn-primary" : ""}`}
+                  aria-pressed={onlyInstalled}
                   onClick={() => setOnlyInstalled((v) => !v)}
                 >
                   Instalados
@@ -454,6 +442,7 @@ export function ModelsView({
             </div>
 
             <div className="hairline-list">
+              {filteredPacks.length === 0 && <div className="empty-state" role="status">No hay paquetes que coincidan con estos filtros.</div>}
               {filteredPacks.map((pack) => {
                 const prog = downloads[pack.id];
                 const isBusy =
@@ -497,13 +486,14 @@ export function ModelsView({
                           <button
                             className="btn btn-sm btn-ghost"
                             title="Eliminar"
+                            aria-label={`Eliminar ${pack.name}`}
                             onClick={() => onDelete(pack.id)}
                           >
                             <Trash2 size={13} />
                           </button>
                         </>
                       ) : (
-                        <button className="btn btn-sm" onClick={() => onDownload(pack.id)}>
+                        <button className="btn btn-sm" aria-label={`Descargar ${pack.name}`} onClick={() => onDownload(pack.id)}>
                           <Download size={13} />
                           Descargar
                         </button>

@@ -1,8 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowLeft,
+  AudioLines,
   Check,
+  ChevronRight,
   Copy,
   Download,
+  Mic,
   Pencil,
   Search,
   Share2,
@@ -116,6 +120,7 @@ export function SessionsView({
 }: SessionsViewProps) {
   const [sessions, setSessions] = useState<SessionRecord[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [reading, setReading] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [docTab, setDocTab] = useState<"transcript" | "ai">("transcript");
   const [showAudioConfig, setShowAudioConfig] = useState(false);
@@ -153,6 +158,16 @@ export function SessionsView({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const streamerRef = useRef<WebAudioStreamer | null>(null);
 
+  const openSession = (id: string, newlyCreated = false) => {
+    setSelectedId(id);
+    if (newlyCreated) setSearchQuery("");
+    if (isMobile) {
+      setShowAudioConfig(false);
+      setDocTab("transcript");
+      setReading(true);
+    }
+  };
+
   const loadSessions = async () => {
     const list = await api.listSessions();
     setSessions(list);
@@ -178,7 +193,7 @@ export function SessionsView({
       });
       const u3 = await listenEvent<SessionRecord>("session-completed", (rec) => {
         setSessions((prev) => [rec, ...prev.filter((s) => s.id !== rec.id)]);
-        setSelectedId(rec.id);
+        openSession(rec.id, true);
         if (settings.auto_copy_transcript && !isTauriRuntime()) {
           void api.copyText(sessionToMarkdown(rec));
         }
@@ -267,7 +282,7 @@ export function SessionsView({
         settings.language
       );
       setSessions((prev) => [record, ...prev.filter((s) => s.id !== record.id)]);
-      setSelectedId(record.id);
+      openSession(record.id, true);
       setDocTab("transcript");
       if (settings.auto_copy_transcript) {
         await api.copyText(sessionToMarkdown(record));
@@ -391,7 +406,7 @@ export function SessionsView({
   };
 
   return (
-    <div className="sessions-shell">
+    <div className={`sessions-shell ${isMobile ? "mobile-sessions" : ""} ${reading && selected ? "reading" : ""}`}>
       {/* Hidden file input for audio uploads */}
       <input
         ref={fileInputRef}
@@ -444,9 +459,9 @@ export function SessionsView({
       {showAudioConfig && (
         <div className="sessions-drawer">
           <div className="section-bar">
-            <span className="section-title">Configuración de captura y hablantes</span>
-            <button className="btn btn-xs btn-ghost" onClick={() => setShowAudioConfig(false)}>
-              <X size={13} />
+            <span className="section-title">Audio y hablantes</span>
+            <button className="btn btn-xs btn-ghost" aria-label="Cerrar configuración" onClick={() => setShowAudioConfig(false)}>
+              <X size={17} />
             </button>
           </div>
 
@@ -569,21 +584,14 @@ export function SessionsView({
       )}
 
       {/* Main Split Master-Detail Workspace */}
-      <div className="sessions-split">
+      <div className="sessions-split" key={reading && selected ? "detail" : "list"}>
         {/* Middle Column: Sessions List */}
         <aside className="sessions-rail">
-          <div
-            style={{
-              padding: "16px 16px 12px",
-              borderBottom: "1px solid var(--line-subtle)",
-              display: "flex",
-              flexDirection: "column",
-              gap: 10,
-            }}
-          >
-            <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between" }}>
+          <div className="session-tools">
+            <div className="section-bar">
               <div>
-                <div style={{ fontSize: 15, fontWeight: 600, letterSpacing: "-0.02em" }}>
+                <div className="session-heading">
+                  <AudioLines className="mobile-icon" size={23} />
                   Sesiones
                 </div>
                 <div className="row-meta" style={{ marginTop: 2 }}>
@@ -593,6 +601,8 @@ export function SessionsView({
               <button
                 className={`btn btn-xs ${showAudioConfig ? "btn-active-subtle" : "btn-ghost"}`}
                 title="Configurar audio y hablantes"
+                disabled={isMobile && (isRecording || isProcessing)}
+                aria-expanded={showAudioConfig}
                 onClick={() => setShowAudioConfig((v) => !v)}
               >
                 <SlidersHorizontal size={13} />
@@ -614,27 +624,24 @@ export function SessionsView({
                 className="input"
                 style={{ padding: "6px 9px 6px 28px", fontSize: 12.5 }}
                 placeholder="Buscar en transcripciones..."
+                aria-label="Buscar en transcripciones"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
               />
             </div>
 
-            {isMobile && (
-              <div style={{ display: "flex", gap: 6 }}>
+            {isMobile && (notice || meetingStatus.state === "error") && (
+              <div role="status" className="inline-strip">{notice?.text || meetingStatus.message}</div>
+            )}
+            {isMobile && !isRecording && !isProcessing && (
+              <div className="session-capture">
                 <button
                   className="btn btn-record btn-sm"
                   style={{ flex: 1 }}
                   disabled={isRecording || isProcessing || uploading}
                   onClick={() => void handleStartMeeting()}
                 >
-                  <span
-                    style={{
-                      width: 6,
-                      height: 6,
-                      borderRadius: "50%",
-                      background: "#fff",
-                    }}
-                  />
+                  <Mic size={19} />
                   Grabar
                 </button>
                 <button
@@ -642,8 +649,8 @@ export function SessionsView({
                   disabled={uploading || isRecording || isProcessing}
                   onClick={() => fileInputRef.current?.click()}
                 >
-                  <Upload size={13} />
-                  {uploading ? "..." : "Audio"}
+                  <Upload size={17} />
+                  {uploading ? "Transcribiendo…" : "Subir audio"}
                 </button>
               </div>
             )}
@@ -664,8 +671,9 @@ export function SessionsView({
                   <button
                     key={s.id}
                     className={`session-item ${selected?.id === s.id ? "active" : ""}`}
-                    onClick={() => setSelectedId(s.id)}
+                    onClick={() => openSession(s.id)}
                   >
+                    {isMobile && <ChevronRight className="session-arrow" size={18} />}
                     <div className="session-item-title">{s.title}</div>
                     <div className="session-item-meta">
                       <span>{formatSessionDate(s.created_at)}</span>
@@ -675,7 +683,7 @@ export function SessionsView({
                     {firstLine && (
                       <div
                         style={{
-                          fontSize: 12,
+                          fontSize: isMobile ? 14 : 12,
                           color: "var(--ink-2)",
                           lineHeight: 1.4,
                           display: "-webkit-box",
@@ -708,6 +716,14 @@ export function SessionsView({
 
         {/* Right Full-Bleed Editorial Document Canvas */}
         <section className="session-doc">
+          {isMobile && (
+            <button className="btn btn-ghost session-back" onClick={() => {
+              setReading(false);
+              setShowExportMenu(false);
+            }}>
+              <ArrowLeft size={18} /> Sesiones
+            </button>
+          )}
           {/* Desktop Top Action Row inside Document Header */}
           {!selected ? (
             <div className="empty-state" style={{ marginTop: 60 }}>
@@ -819,7 +835,7 @@ export function SessionsView({
                   borderBottom: "1px solid var(--line-subtle)",
                 }}
               >
-                <div style={{ display: "flex", gap: 2 }}>
+                <div className="session-tabs">
                   <button
                     className={`tab-btn ${docTab === "transcript" ? "active" : ""}`}
                     onClick={() => setDocTab("transcript")}
@@ -853,6 +869,7 @@ export function SessionsView({
                   {isMobile && (
                     <button
                       className="btn btn-xs btn-ghost"
+                      aria-label="Compartir sesión"
                       onClick={() => void handleShareSession(selected)}
                     >
                       <Share2 size={12} />
@@ -905,6 +922,7 @@ export function SessionsView({
                       await api.deleteSession(selected.id);
                       const next = sessions.filter((x) => x.id !== selected.id);
                       setSessions(next);
+                      setReading(false);
                       setSelectedId(next[0]?.id ?? null);
                     }}
                   >

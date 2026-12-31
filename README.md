@@ -70,15 +70,18 @@ Los instaladores quedarán en `src-tauri/target/release/bundle/`.
 ### Inicializar y ejecutar en Android
 ```bash
 npm run tauri android init
+python3 scripts/patch-android-manifest.py
 ```
-Añade los permisos de `android-ime/AndroidManifest.snippet.xml` (`RECORD_AUDIO`, `INTERNET`, `VIBRATE`) en `src-tauri/gen/android/app/src/main/AndroidManifest.xml`, y ejecuta:
+Repite el parche al regenerar el proyecto Android. Después ejecuta:
 ```bash
 npm run tauri android dev
 # O para compilar APK / AAB de producción:
 npm run tauri android build --apk
 ```
 
-Para habilitar el **Teclado de Voz TinyFlow** en cualquier app de Android (WhatsApp, Telegram, Gmail), consulta la plantilla lista en `android-ime/TinyFlowImeService.kt`.
+En **Ajustes → General → Pastilla global**, permite que TinyFlow se muestre sobre otras aplicaciones, concede el micrófono y activa la pastilla. Arrastra la onda para moverla o tócala en reposo para compactar y expandir. Toca **Dictar** y después **Finalizar** (máximo dos minutos). El resultado sustituye el portapapeles aunque la copia automática interna esté desactivada. La × cancela la grabación o cierra la pastilla en reposo. Al apagar la pantalla se cierra. Algunas aplicaciones protegidas ocultan las superposiciones.
+
+Para pegar automáticamente con tu teclado habitual, pulsa **Abrir Accesibilidad** y habilita **TinyFlow · Insertar dictado**. Este permiso opcional permite consultar la interfaz de otras apps. TinyFlow comprueba el campo enfocado al iniciar y finalizar el dictado y solicita pegar en el cursor o sustituir la selección. No pulsa Enviar. Si no reconoce el mismo campo y selección, detecta una contraseña o la app rechaza pegar, muestra **Copiado** para que pegues manualmente. Desactiva el servicio en Accesibilidad para volver al modo de solo copia.
 
 ---
 

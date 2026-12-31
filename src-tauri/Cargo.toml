@@ -1,6 +1,6 @@
 [package]
 name = "tinyflow"
-version = "0.4.1"
+version = "0.4.2"
 description = "Local-first multi-engine voice dictation & meeting transcription (TinyASR, Whisper, Moonshine & Hugging Face Hub) — Windows 11, Android, macOS & Linux"
 authors = ["TinyFlow"]
 license = "Apache-2.0"
@@ -34,6 +34,9 @@ tract-onnx = "0.21"
 candle-core = "0.9"
 candle-nn = "0.9"
 candle-transformers = "0.9"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri = { version = "2", features = ["tray-icon", "image-png"] }

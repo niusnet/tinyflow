@@ -2,6 +2,8 @@ import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react"
 import {
   AudioLines,
   Check,
+  ChevronDown,
+  ClipboardCheck,
   Copy,
   Download,
   Layers,
@@ -32,13 +34,11 @@ import type {
 import type { ModelsEngineTab } from "./components/ModelsView";
 import type { SettingsSubTab } from "./components/SettingsView";
 import { HistoryView } from "./components/HistoryView";
+import { DictationPill, PillOverlay } from "./components/PillOverlay";
 import { WebAudioStreamer } from "./lib/webAudioCapture";
 
 const ModelsView = lazy(() =>
   import("./components/ModelsView").then((m) => ({ default: m.ModelsView }))
-);
-const PillOverlay = lazy(() =>
-  import("./components/PillOverlay").then((m) => ({ default: m.PillOverlay }))
 );
 const SessionsView = lazy(() =>
   import("./components/SessionsView").then((m) => ({ default: m.SessionsView }))
@@ -60,13 +60,7 @@ export function App() {
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
 
-  if (hash === "#/pill") {
-    return (
-      <Suspense fallback={null}>
-        <PillOverlay />
-      </Suspense>
-    );
-  }
+  if (hash === "#/pill") return <PillOverlay />;
 
   return <MainStudio />;
 }
@@ -109,6 +103,7 @@ function MainStudio() {
   const [bars, setBars] = useState<number[]>(DEFAULT_BARS);
   const [latestText, setLatestText] = useState<string>("");
   const [copiedLatest, setCopiedLatest] = useState(false);
+  const [showOptions, setShowOptions] = useState(false);
 
   const webStreamerRef = useRef<WebAudioStreamer | null>(null);
   const mainRef = useRef<HTMLElement | null>(null);
@@ -343,6 +338,8 @@ function MainStudio() {
 
   const startManualDictation = async () => {
     if (isListening || isProcessing) return;
+    setShowOptions(false);
+    if (isMobile) mainRef.current?.scrollTo({ top: 0 });
     if (navigator.vibrate) navigator.vibrate(15);
 
     try {
@@ -398,13 +395,13 @@ function MainStudio() {
   };
 
   useEffect(() => {
-    if (status.state === "done" && status.final_text && settings?.auto_copy_transcript) {
+    if (status.mode !== "overlay" && status.state === "done" && status.final_text && settings?.auto_copy_transcript) {
       void api.copyText(status.final_text);
       setCopiedLatest(true);
       const t = window.setTimeout(() => setCopiedLatest(false), 1400);
       return () => window.clearTimeout(t);
     }
-  }, [status.state, status.final_text, settings?.auto_copy_transcript]);
+  }, [status.mode, status.state, status.final_text, settings?.auto_copy_transcript]);
 
   const installedPacksCount = catalog?.packs.filter((p) => p.installed).length ?? 0;
   const activeHf = hfModels.find((m) => m.active)?.model ?? null;
@@ -443,7 +440,7 @@ function MainStudio() {
           </div>
           <div>
             <div className="brand-title">TinyFlow</div>
-            <div className="brand-sub">v0.4.1 · local</div>
+            <div className="brand-sub">v0.4.2 · local</div>
           </div>
         </div>
 
@@ -481,13 +478,23 @@ function MainStudio() {
       {/* Main Content */}
       <main className="main-area" ref={mainRef}>
         {tab === "dictate" && settings && (
-          <div className="workspace-narrow">
+          <div className={`workspace-narrow dictate-page ${showOptions ? "options-open" : ""}`}>
             {/* Compact Utility Header */}
             <div className="dictate-toolbar">
+              <h1 className="mobile-brand"><AudioLines aria-hidden="true" />TinyFlow</h1>
+              <button
+                className="btn options-toggle"
+                aria-label="Opciones y estadísticas de dictado"
+                aria-expanded={showOptions}
+                onClick={() => setShowOptions(!showOptions)}
+              >
+                <SlidersHorizontal size={19} />
+              </button>
               <div className="dictate-toolbar-group">
-                <button className="btn btn-sm" onClick={() => setTab("models")}>
+                <button className="btn btn-sm engine-button" onClick={() => setTab("models")}>
                   <span className={`rec-dot ${hasReadyAsr ? "" : "off"}`} />
                   {activeEngineLabel}
+                  <ChevronDown className="mobile-icon" size={16} />
                 </button>
                 <button
                   className="btn btn-sm btn-ghost"
@@ -496,6 +503,7 @@ function MainStudio() {
                     setTab("settings");
                   }}
                 >
+                  <SlidersHorizontal className="mobile-icon" size={16} />
                   {settings.pipeline_mode === "hybrid" ? "Limpieza híbrida" : "Salida directa"}
                 </button>
               </div>
@@ -504,10 +512,12 @@ function MainStudio() {
                 <button
                   className={`btn btn-sm ${settings.auto_copy_transcript ? "btn-active-subtle" : "btn-ghost"}`}
                   title="Copiar automáticamente al portapapeles al finalizar"
+                  aria-pressed={settings.auto_copy_transcript}
                   onClick={() =>
                     void updateSettings({ auto_copy_transcript: !settings.auto_copy_transcript })
                   }
                 >
+                  <ClipboardCheck className="mobile-icon" size={16} />
                   Auto-copiar: {settings.auto_copy_transcript ? "Sí" : "No"}
                 </button>
                 {!isMobile && <span className="kbd desktop-only">{settings.shortcut}</span>}
@@ -535,7 +545,15 @@ function MainStudio() {
             {/* Focal Dictation Sheet */}
             <section className={`dictate-sheet ${isListening ? "recording" : ""}`}>
               <div className="dictate-canvas">
-                {isListening && partial?.full_preview ? (
+                <div className="dictate-state" role="status">
+                  {isListening ? "Escuchando" : isProcessing ? "Procesando" : status.state === "error" ? "Error de dictado" : latestText ? "Último dictado" : "Nuevo dictado"}
+                  <span className="voice-print" aria-hidden="true">
+                    {(isListening ? bars : DEFAULT_BARS).map((level, i) => (
+                      <span key={i} style={{ height: 3 + level * 26 }} />
+                    ))}
+                  </span>
+                </div>
+                {(isListening || isProcessing) && partial?.full_preview ? (
                   <div className="dictate-text">
                     <span>{partial.committed}</span>
                     {partial.committed && partial.open ? " " : ""}
@@ -543,6 +561,8 @@ function MainStudio() {
                     {(partial.committed || partial.open) && partial.tail ? " " : ""}
                     <span className="tail">{partial.tail}</span>
                   </div>
+                ) : isListening || isProcessing ? (
+                  <div className="dictate-placeholder">{isListening ? "Habla para empezar…" : "Terminando la transcripción…"}</div>
                 ) : status.state === "error" && status.message ? (
                   <div className="dictate-error">{status.message}</div>
                 ) : latestText ? (
@@ -558,7 +578,17 @@ function MainStudio() {
 
               <div className="dictate-bar">
                 <div className="dictate-bar-left">
-                  {!isListening ? (
+                  {status.mode === "overlay" && isListening ? (
+                    <span className="row-sub">Finaliza o cancela desde la pastilla global.</span>
+                  ) : isMobile && (isListening || isProcessing) ? (
+                    <DictationPill
+                      status={status}
+                      bars={bars}
+                      preview={partial?.full_preview ?? ""}
+                      onCancel={cancelManualDictation}
+                      onStop={stopManualDictation}
+                    />
+                  ) : !isListening ? (
                     <button
                       className="btn btn-record"
                       disabled={isProcessing}
@@ -592,7 +622,7 @@ function MainStudio() {
                   )}
                 </div>
 
-                {latestText && !isListening && (
+                {latestText && !isListening && !isProcessing && status.state !== "error" && (
                   <div className="row-actions">
                     <button className="btn btn-sm" onClick={() => void copyLatest()}>
                       {copiedLatest ? (
@@ -603,8 +633,9 @@ function MainStudio() {
                       {copiedLatest ? "Copiado" : "Copiar"}
                     </button>
                     {isMobile && (
-                      <button className="btn btn-sm" onClick={() => void shareLatest()}>
+                      <button className="btn btn-sm" aria-label="Compartir dictado" onClick={() => void shareLatest()}>
                         <Share2 size={13} />
+                        Compartir
                       </button>
                     )}
                   </div>
@@ -612,16 +643,15 @@ function MainStudio() {
               </div>
             </section>
 
-            {/* Quiet Typographic Metrics Line (No orphan dots on mobile wrap) */}
-            <div className="metrics-line" style={{ gap: "6px 16px" }}>
+            <div className="metrics-line">
               <span>
-                <strong>{stats.words_today.toLocaleString()}</strong> hoy
+                <strong>{stats.words_today.toLocaleString()}</strong> palabras hoy
               </span>
               <span>
-                <strong>{stats.average_wpm}</strong> WPM
+                <strong>{stats.average_wpm}</strong> pal/min
               </span>
               <span>
-                <strong>{stats.estimated_minutes_saved}m</strong> ahorrados
+                <strong>{stats.estimated_minutes_saved} min</strong> ahorrados
               </span>
               <span>
                 <strong>{stats.total_words.toLocaleString()}</strong> totales
@@ -669,7 +699,7 @@ function MainStudio() {
           )}
 
           {tab === "models" && settings && (
-            <div className="workspace-narrow">
+            <div className="workspace-narrow models-page">
               <ModelsView
                 catalog={catalog}
                 hfModels={hfModels}
@@ -691,7 +721,7 @@ function MainStudio() {
           )}
 
           {tab === "settings" && settings && (
-            <div className="workspace-narrow">
+            <div className="workspace-narrow settings-page">
               <SettingsView
                 settings={settings}
                 vocabulary={vocabulary}
@@ -719,9 +749,10 @@ function MainStudio() {
             <button
               key={item.id}
               className={`mobile-tab ${tab === item.id ? "active" : ""}`}
+              aria-current={tab === item.id ? "page" : undefined}
               onClick={() => setTab(item.id)}
             >
-              <Icon size={18} />
+              <Icon size={22} />
               <span>{item.label}</span>
             </button>
           );

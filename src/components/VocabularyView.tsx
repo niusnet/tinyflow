@@ -58,13 +58,14 @@ export function VocabularyView({ vocabulary, onSave }: VocabularyViewProps) {
           <span className="section-title">
             Diccionario personal ({vocabulary.dictionary.length})
           </span>
-          <span className="row-meta">Context biasing en TinyASR</span>
+          <span className="row-meta">Ayuda a TinyASR a reconocer nombres y términos propios.</span>
         </div>
 
         <div className="form-grid-2">
           <input
             className="input"
             placeholder="Término exacto (ej. PostgreSQL)"
+            aria-label="Término exacto"
             value={term}
             onChange={(e) => setTerm(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && addTerm()}
@@ -72,7 +73,8 @@ export function VocabularyView({ vocabulary, onSave }: VocabularyViewProps) {
           <div style={{ display: "flex", gap: 8 }}>
             <input
               className="input"
-              placeholder="Alias separados por coma (ej. post gres)"
+              placeholder="Alias (con comas)"
+              aria-label="Alias separados por coma"
               value={aliasesRaw}
               onChange={(e) => setAliasesRaw(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && addTerm()}
@@ -97,7 +99,7 @@ export function VocabularyView({ vocabulary, onSave }: VocabularyViewProps) {
                 <div className="row-actions">
                   <button
                     className={`toggle ${entry.enabled ? "on" : ""}`}
-                    aria-label="Activar término"
+                    role="switch" aria-checked={entry.enabled} aria-label={`Activar término ${entry.term}`}
                     onClick={() =>
                       onSave({
                         ...vocabulary,
@@ -109,6 +111,7 @@ export function VocabularyView({ vocabulary, onSave }: VocabularyViewProps) {
                   />
                   <button
                     className="btn btn-xs btn-ghost"
+                    aria-label={`Eliminar término ${entry.term}`}
                     onClick={() =>
                       onSave({
                         ...vocabulary,
@@ -167,7 +170,7 @@ export function VocabularyView({ vocabulary, onSave }: VocabularyViewProps) {
                 <div className="row-actions">
                   <button
                     className={`toggle ${snip.enabled ? "on" : ""}`}
-                    aria-label="Activar snippet"
+                    role="switch" aria-checked={snip.enabled} aria-label={`Activar snippet ${snip.trigger}`}
                     onClick={() =>
                       onSave({
                         ...vocabulary,
@@ -179,6 +182,7 @@ export function VocabularyView({ vocabulary, onSave }: VocabularyViewProps) {
                   />
                   <button
                     className="btn btn-xs btn-ghost"
+                    aria-label={`Eliminar snippet ${snip.trigger}`}
                     onClick={() =>
                       onSave({
                         ...vocabulary,

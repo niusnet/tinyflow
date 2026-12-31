@@ -61,18 +61,20 @@ export function PipelineView({
             <div className="row-main">
               <div className="row-title">Modo de salida</div>
               <div className="row-sub">
-                Directo entrega TinyASR sin cambios; Híbrido aplica reglas offline y LLM opcional.
+                Directo conserva la transcripción. Híbrido aplica tus reglas de limpieza y, si lo eliges, un modelo de IA.
               </div>
             </div>
             <div className="segmented">
               <button
                 className={settings.pipeline_mode === "direct" ? "active" : ""}
+                aria-pressed={settings.pipeline_mode === "direct"}
                 onClick={() => onUpdate({ pipeline_mode: "direct" })}
               >
                 Directo
               </button>
               <button
                 className={settings.pipeline_mode === "hybrid" ? "active" : ""}
+                aria-pressed={settings.pipeline_mode === "hybrid"}
                 onClick={() => onUpdate({ pipeline_mode: "hybrid" })}
               >
                 Híbrido
@@ -88,6 +90,7 @@ export function PipelineView({
               </div>
               <button
                 className={`toggle ${settings.apply_snippets_in_direct ? "on" : ""}`}
+                role="switch" aria-checked={settings.apply_snippets_in_direct} aria-label="Aplicar diccionario y snippets en Directo"
                 onClick={() =>
                   onUpdate({ apply_snippets_in_direct: !settings.apply_snippets_in_direct })
                 }
@@ -97,11 +100,12 @@ export function PipelineView({
             <>
               <div className="hairline-row">
                 <div className="row-main">
-                  <div className="row-title">Eliminar muletillas (&lt;1 ms)</div>
+                  <div className="row-title">Eliminar muletillas</div>
                   <div className="row-sub">Limpia pausas como «eh», «em», «um», «o sea».</div>
                 </div>
                 <button
                   className={`toggle ${settings.remove_fillers ? "on" : ""}`}
+                  role="switch" aria-checked={settings.remove_fillers} aria-label="Eliminar muletillas"
                   onClick={() => onUpdate({ remove_fillers: !settings.remove_fillers })}
                 />
               </div>
@@ -115,6 +119,7 @@ export function PipelineView({
                 </div>
                 <button
                   className={`toggle ${settings.apply_self_corrections ? "on" : ""}`}
+                  role="switch" aria-checked={settings.apply_self_corrections} aria-label="Autocorrecciones habladas"
                   onClick={() =>
                     onUpdate({ apply_self_corrections: !settings.apply_self_corrections })
                   }
@@ -128,6 +133,7 @@ export function PipelineView({
                 </div>
                 <button
                   className={`toggle ${settings.fix_repetitions ? "on" : ""}`}
+                  role="switch" aria-checked={settings.fix_repetitions} aria-label="Eliminar palabras repetidas"
                   onClick={() => onUpdate({ fix_repetitions: !settings.fix_repetitions })}
                 />
               </div>
@@ -158,6 +164,7 @@ export function PipelineView({
                 <button
                   key={prov}
                   className={settings.llm.provider === prov ? "active" : ""}
+                  aria-pressed={settings.llm.provider === prov}
                   onClick={() =>
                     updateLlm({
                       provider: prov,
@@ -264,6 +271,7 @@ export function PipelineView({
             </div>
             <button
               className={`toggle ${settings.auto_process_sessions ? "on" : ""}`}
+              role="switch" aria-checked={settings.auto_process_sessions} aria-label="Procesar sesiones al terminar"
               onClick={() => onUpdate({ auto_process_sessions: !settings.auto_process_sessions })}
             />
           </div>
