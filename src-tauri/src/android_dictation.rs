@@ -190,3 +190,70 @@ pub extern "system" fn Java_app_tinyflow_dictation_DictationRecorder_finish(
         finish_dictation_session(state, cancel != 0);
     }
 }
+
+/// Receives a dictated note synced over Bluetooth from Higuaca Wear OS and saves it into phone history.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_tinyflow_dictation_WatchSyncService_saveWatchNote(
+    mut env: JNIEnv,
+    _: JObject,
+    data_dir: JString,
+    id: JString,
+    text: JString,
+    language: JString,
+    duration_ms: jni::sys::jlong,
+) -> jboolean {
+    let run = || -> Result<bool, String> {
+        let data_dir: String = env.get_string(&data_dir).map_err(|e| e.to_string())?.into();
+        let raw_id: String = env.get_string(&id).map_err(|e| e.to_string())?.into();
+        let text: String = env.get_string(&text).map_err(|e| e.to_string())?.into();
+        let lang: String = env.get_string(&language).map_err(|e| e.to_string())?.into();
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return Ok(false);
+        }
+
+        let state = match STATE.get() {
+            Some(state) => state.clone(),
+            None => shared_state(Storage::new(data_dir.into())?),
+        };
+
+        let item_id = if raw_id.trim().is_empty() {
+            format!("watch-{}", uuid::Uuid::new_v4())
+        } else {
+            format!("watch-{}", raw_id.trim())
+        };
+        let dur_ms = (duration_ms.max(1000)) as u64;
+        let word_count = trimmed.split_whitespace().count();
+        let wpm = ((word_count as f64 / (dur_ms as f64 / 60_000.0)).round() as u32).min(450);
+
+        let item = crate::storage::HistoryItem {
+            id: item_id.clone(),
+            timestamp: chrono::Utc::now(),
+            raw_text: trimmed.to_string(),
+            final_text: trimmed.to_string(),
+            language: if lang.trim().is_empty() {
+                "es".to_string()
+            } else {
+                lang.trim().to_string()
+            },
+            model_file: "Wear OS · TinyASR".to_string(),
+            duration_ms: dur_ms,
+            word_count,
+            wpm,
+            pipeline_mode: crate::storage::PipelineMode::Hybrid,
+            llm_used: false,
+        };
+
+        let mut hist = state.history.lock().map_err(|_| "History lock error")?;
+        if hist.iter().any(|h| h.id == item_id) {
+            return Ok(true);
+        }
+        hist.insert(0, item.clone());
+        state.storage.save_history(&hist)?;
+        drop(hist);
+
+        state.emit("dictation-completed", item);
+        Ok(true)
+    };
+    run().unwrap_or(false) as jboolean
+}

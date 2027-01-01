@@ -31,6 +31,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "higuaca-wear"
+version = "0.0.0"
+dependencies = [
+ "jni",
+ "tinyasr",
+]
+
+[[package]]
 name = "jni"
 version = "0.21.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -147,14 +155,6 @@ dependencies = [
 [[package]]
 name = "tinyasr"
 version = "0.1.0"
-
-[[package]]
-name = "higuaca-wear"
-version = "0.0.0"
-dependencies = [
- "jni",
- "tinyasr",
-]
 
 [[package]]
 name = "unicode-ident"

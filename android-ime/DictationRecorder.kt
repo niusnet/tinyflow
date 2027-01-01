@@ -54,9 +54,16 @@ fun InputConnection.insertDictation(text: String): Boolean {
  * Every method and callback except the native ones runs on the main thread.
  */
 @Keep
-class DictationRecorder(private val context: Context, private val mode: String, private val listener: Listener) {
+class DictationRecorder(
+    private val context: Context,
+    private val mode: String,
+    private val listener: Listener,
+    private val maxDurationMs: Long = 120_000L,
+) {
     interface Listener {
         fun onLevel(level: Float)
+        /** Live partial transcript emitted while still speaking (optional). */
+        fun onPartial(text: String) {}
         /** The microphone is off and the engine is finishing or cancelling. */
         fun onStopped(cancel: Boolean)
         /** [state] is processing, done, idle or error. */
@@ -89,7 +96,7 @@ class DictationRecorder(private val context: Context, private val mode: String, 
             mic = source
             source.startRecording()
             check(source.recordingState == AudioRecord.RECORDSTATE_RECORDING)
-            main.postDelayed(timeout, 120_000)
+            if (maxDurationMs > 0L) main.postDelayed(timeout, maxDurationMs)
             thread(name = "Higuaca microphone") { read(source) }
             return null
         } catch (e: RuntimeException) {
@@ -142,6 +149,10 @@ class DictationRecorder(private val context: Context, private val mode: String, 
     fun onDictation(state: String, text: String) {
         main.post {
             if (closed) return@post
+            if (state == "partial") {
+                listener.onPartial(text)
+                return@post
+            }
             release()
             processing = state == "processing"
             listener.onResult(state, text)

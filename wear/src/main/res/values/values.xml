@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="icon_background">#17181C</color>
+    <color name="icon_background">#0C0C0B</color>
+    <color name="watch_background">#0C0C0B</color>
     <style name="Theme.Watch" parent="@android:style/Theme.DeviceDefault">
-        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:windowBackground">@color/watch_background</item>
         <item name="android:windowSwipeToDismiss">true</item>
     </style>
 </resources>
