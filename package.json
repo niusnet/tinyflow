@@ -1,7 +1,7 @@
 {
   "name": "higuaca",
   "private": true,
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Local-first voice dictation powered by TinyASR — inspired by Wispr Flow & Hex",
   "type": "module",
   "scripts": {

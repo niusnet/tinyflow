@@ -1,6 +1,6 @@
 [package]
 name = "higuaca"
-version = "0.5.0"
+version = "0.5.1"
 description = "Local-first multi-engine voice dictation & meeting transcription (TinyASR, Whisper, Moonshine & Hugging Face Hub) — Windows 11, Android, macOS & Linux"
 authors = ["Higuaca"]
 license = "Apache-2.0"

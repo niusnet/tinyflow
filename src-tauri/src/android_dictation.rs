@@ -202,7 +202,7 @@ pub extern "system" fn Java_app_tinyflow_dictation_WatchSyncService_saveWatchNot
     language: JString,
     duration_ms: jni::sys::jlong,
 ) -> jboolean {
-    let run = || -> Result<bool, String> {
+    let mut run = || -> Result<bool, String> {
         let data_dir: String = env.get_string(&data_dir).map_err(|e| e.to_string())?.into();
         let raw_id: String = env.get_string(&id).map_err(|e| e.to_string())?.into();
         let text: String = env.get_string(&text).map_err(|e| e.to_string())?.into();
