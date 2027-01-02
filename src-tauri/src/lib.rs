@@ -861,6 +861,7 @@ fn finish_meeting_session(app: &AppHandle, cancel: bool) {
         .map(|m| m.clone())
         .unwrap_or_default();
     let models_dir = state.storage.models_dir();
+    let recordings_dir = state.storage.recordings_dir();
     let app_done = app.clone();
 
     tauri::async_runtime::spawn(async move {
@@ -868,9 +869,11 @@ fn finish_meeting_session(app: &AppHandle, cancel: bool) {
             runtime,
             multi_runtime,
             &models_dir,
+            &recordings_dir,
             custom_models,
             title.clone(),
             "live_meeting",
+            None,
             None,
             mic_pcm,
             sys_pcm,
@@ -1315,9 +1318,49 @@ fn get_dictation_status(state: State<'_, AppState>) -> Result<DictationStatusEve
 // ─────────────────────── Meeting & Audio File Session Commands ───────────────────────
 
 #[tauri::command]
-fn start_meeting_session(app: AppHandle, title: Option<String>) -> Result<(), String> {
-    let use_native = !cfg!(any(target_os = "android", target_os = "ios"));
-    begin_meeting_session(&app, title, use_native)
+async fn start_meeting_session(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    title: Option<String>,
+) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        let state = app.state::<AppState>();
+        android_dictation::check_available(&state)?;
+        let session_title = title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| format!("Sesión {}", chrono::Utc::now().format("%Y-%m-%d %H:%M")));
+        let res = android_dictation::control(
+            window,
+            "sessionRecorder",
+            format!("start|{session_title}"),
+        )
+        .await?;
+        if res == "microphone" {
+            return Err("Concede el permiso de micrófono para grabar la sesión.".to_string());
+        }
+        emit_meeting_status(
+            &app,
+            MeetingStatusEvent {
+                state: "recording".to_string(),
+                title: session_title,
+                has_system_audio: false,
+                elapsed_ms: 0,
+                message: Some("Grabando audio WAV nativo (micrófono del dispositivo)...".to_string()),
+                session_id: None,
+            },
+        );
+        Ok(())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = window;
+        let use_native = !cfg!(target_os = "ios");
+        begin_meeting_session(&app, title, use_native)
+    }
 }
 
 #[tauri::command]
@@ -1359,12 +1402,47 @@ fn push_meeting_pcm_chunk(
 }
 
 #[tauri::command]
-fn stop_meeting_session(app: AppHandle) {
-    finish_meeting_session(&app, false);
+async fn stop_meeting_session(app: AppHandle, window: tauri::WebviewWindow) {
+    #[cfg(target_os = "android")]
+    {
+        if let Ok(res) = android_dictation::control(window, "sessionRecorder", "stop".into()).await
+            && res == "stopping"
+        {
+            let prev = app
+                .try_state::<AppState>()
+                .and_then(|s| s.meeting_status.lock().ok().map(|m| m.clone()));
+            emit_meeting_status(
+                &app,
+                MeetingStatusEvent {
+                    state: "processing".to_string(),
+                    title: prev.as_ref().map(|p| p.title.clone()).unwrap_or_default(),
+                    has_system_audio: false,
+                    elapsed_ms: prev.map(|p| p.elapsed_ms).unwrap_or(0),
+                    message: Some("Finalizando archivo WAV y transcribiendo...".to_string()),
+                    session_id: None,
+                },
+            );
+            return;
+        }
+        finish_meeting_session(&app, false);
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = window;
+        finish_meeting_session(&app, false);
+    }
 }
 
 #[tauri::command]
-fn cancel_meeting_session(app: AppHandle) {
+async fn cancel_meeting_session(app: AppHandle, window: tauri::WebviewWindow) {
+    #[cfg(target_os = "android")]
+    {
+        let _ = android_dictation::control(window, "sessionRecorder", "cancel".into()).await;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = window;
+    }
     finish_meeting_session(&app, true);
 }
 
@@ -1404,6 +1482,7 @@ async fn transcribe_audio_file(
         .map(|m| m.clone())
         .unwrap_or_default();
     let models_dir = state.storage.models_dir();
+    let recordings_dir = state.storage.recordings_dir();
     let transcripts_dir = state.storage.transcripts_dir();
 
     security::validate_audio_upload_base64(&audio_base64)?;
@@ -1429,10 +1508,12 @@ async fn transcribe_audio_file(
         runtime,
         multi_runtime,
         &models_dir,
+        &recordings_dir,
         custom_models,
         clean_title,
         "audio_file",
         Some(file_name),
+        None,
         decoded.pcm_16k,
         None,
         settings.clone(),
@@ -1551,8 +1632,153 @@ fn delete_session(state: State<'_, AppState>, id: String) -> Result<(), String> 
         .sessions
         .lock()
         .map_err(|_| "Sessions lock error")?;
+    let audio_to_remove: Vec<String> = list
+        .iter()
+        .filter(|s| s.id == id)
+        .filter_map(|s| s.audio_file.clone())
+        .collect();
     list.retain(|s| s.id != id);
-    state.storage.save_sessions(&list)
+    state.storage.save_sessions(&list)?;
+    let recordings_dir = state.storage.recordings_dir();
+    for file_name in audio_to_remove {
+        if let Ok(path) = security::safe_join_under(&recordings_dir, &file_name) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionAudioPayload {
+    pub file_name: String,
+    pub mime_type: String,
+    pub base64: String,
+}
+
+#[tauri::command]
+fn get_session_audio(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<SessionAudioPayload, String> {
+    let audio_file = {
+        let list = state
+            .sessions
+            .lock()
+            .map_err(|_| "Sessions lock error")?;
+        list.iter()
+            .find(|s| s.id == session_id)
+            .ok_or_else(|| "Sesión no encontrada.".to_string())?
+            .audio_file
+            .clone()
+            .ok_or_else(|| "Esta sesión no tiene archivo de audio original guardado.".to_string())?
+    };
+
+    let path = security::safe_join_under(&state.storage.recordings_dir(), &audio_file)?;
+    let bytes = std::fs::read(&path)
+        .map_err(|e| format!("No se encontró el archivo de audio original ({e})."))?;
+
+    Ok(SessionAudioPayload {
+        file_name: audio_file,
+        mime_type: "audio/wav".to_string(),
+        base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+    })
+}
+
+#[tauri::command]
+async fn retranscribe_session(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    session_id: String,
+    diarization_mode: Option<DiarizationMode>,
+    language: Option<String>,
+) -> Result<SessionRecord, String> {
+    let existing = {
+        let list = state
+            .sessions
+            .lock()
+            .map_err(|_| "Sessions lock error")?;
+        list.iter()
+            .find(|s| s.id == session_id)
+            .cloned()
+            .ok_or_else(|| "Sesión no encontrada.".to_string())?
+    };
+
+    let audio_file = existing
+        .audio_file
+        .clone()
+        .ok_or_else(|| "Esta sesión no tiene audio original guardado para re-transcribir.".to_string())?;
+
+    let recordings_dir = state.storage.recordings_dir();
+    let wav_path = security::safe_join_under(&recordings_dir, &audio_file)?;
+    let raw_bytes = std::fs::read(&wav_path)
+        .map_err(|e| format!("No se pudo leer el audio guardado: {e}"))?;
+
+    let fname_decode = audio_file.clone();
+    let decoded = tokio::task::spawn_blocking(move || {
+        audio_file::decode_audio_bytes(raw_bytes, Some(&fname_decode))
+    })
+    .await
+    .map_err(|e| format!("Error decodificando audio: {e}"))??;
+
+    let settings = state
+        .settings
+        .lock()
+        .map_err(|_| "Settings lock error")?
+        .clone();
+    let vocab = state
+        .vocabulary
+        .lock()
+        .map_err(|_| "Vocabulary lock error")?
+        .clone();
+    let custom_models = state
+        .custom_models
+        .lock()
+        .map(|m| m.clone())
+        .unwrap_or_default();
+    let models_dir = state.storage.models_dir();
+    let transcripts_dir = state.storage.transcripts_dir();
+
+    let mut rebuilt = sessions::build_session_record(
+        state.runtime.clone(),
+        state.multi_runtime.clone(),
+        &models_dir,
+        &recordings_dir,
+        custom_models,
+        existing.title.clone(),
+        &existing.source,
+        existing.file_name.clone(),
+        Some(audio_file),
+        decoded.pcm_16k,
+        None,
+        settings,
+        vocab,
+        diarization_mode.or(Some(existing.diarization_mode)),
+        language,
+    )
+    .await?;
+
+    // Preserve identity, timestamp, and any existing AI analyses
+    rebuilt.id = existing.id;
+    rebuilt.created_at = existing.created_at;
+    rebuilt.analyses = existing.analyses;
+
+    let _ = sessions::export_session_to_disk(&transcripts_dir, &rebuilt, "md");
+
+    {
+        let mut list = state
+            .sessions
+            .lock()
+            .map_err(|_| "Sessions lock error")?;
+        if let Some(slot) = list.iter_mut().find(|s| s.id == rebuilt.id) {
+            *slot = rebuilt.clone();
+        } else {
+            list.insert(0, rebuilt.clone());
+        }
+        state.storage.save_sessions(&list)?;
+    }
+
+    let _ = app.emit("session-completed", &rebuilt);
+    Ok(rebuilt)
 }
 
 #[tauri::command]
@@ -1986,6 +2212,8 @@ pub fn run() {
             rename_session_speaker,
             rename_session_title,
             delete_session,
+            get_session_audio,
+            retranscribe_session,
             export_session_transcript,
             list_local_llms,
             download_local_llm,

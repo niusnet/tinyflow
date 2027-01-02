@@ -206,6 +206,7 @@ export interface SessionRecord {
   created_at: string;
   source: "live_meeting" | "audio_file" | string;
   file_name: string | null;
+  audio_file?: string | null;
   language: string;
   model_file: string;
   duration_ms: number;
@@ -215,6 +216,12 @@ export interface SessionRecord {
   segments: SpeakerSegment[];
   word_count: number;
   analyses?: SessionAnalysis[];
+}
+
+export interface SessionAudioPayload {
+  file_name: string;
+  mime_type: string;
+  base64: string;
 }
 
 export interface MeetingStatusEvent {

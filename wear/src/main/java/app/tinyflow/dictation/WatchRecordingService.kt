@@ -14,6 +14,8 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import java.io.File
+import java.util.UUID
 
 /**
  * Foreground microphone service so watch recordings continue uninterrupted when the user
@@ -75,6 +77,7 @@ class WatchRecordingService : Service(), DictationRecorder.Listener {
     private var stoppedAt = 0L
     private var activeLang = "es"
     private var appendNoteId: String? = null
+    private var currentWavFile: File? = null
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -119,10 +122,17 @@ class WatchRecordingService : Service(), DictationRecorder.Listener {
         startedAt = SystemClock.elapsedRealtime()
         stoppedAt = 0L
 
-        val mode = WatchPrefs.engineMode(this, allowAutoStop = true)
+        val recordingsDir = File(filesDir, "recordings").apply { mkdirs() }
+        val wavFile = File(recordingsDir, "${UUID.randomUUID()}.wav")
+        currentWavFile = wavFile
+
+        val baseMode = WatchPrefs.engineMode(this, allowAutoStop = true)
+        val mode = "$baseMode|wav=${wavFile.absolutePath}"
         val rec = DictationRecorder(this, mode, this, maxDurationMs = MAX_WATCH_RECORD_MS)
         val err = rec.start()
         if (err != null) {
+            runCatching { wavFile.delete() }
+            currentWavFile = null
             releaseWakeLock()
             publish(Snapshot(message = err))
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -181,20 +191,38 @@ class WatchRecordingService : Service(), DictationRecorder.Listener {
         val latencySec = if (stoppedAt > 0L) {
             ((SystemClock.elapsedRealtime() - stoppedAt) / 1000L).coerceAtLeast(0L)
         } else 0L
-        val savedNote = if (state == "done" && text.isNotBlank()) {
-            val targetId = appendNoteId
-            val note = if (targetId != null) {
-                NotesStore.append(this, targetId, text, durationSec)
-                    ?: NotesStore.add(this, text, durationSec, activeLang)
-            } else {
-                NotesStore.add(this, text, durationSec, activeLang)
+
+        val wav = currentWavFile
+        val hasAudioFile = wav != null && wav.exists() && wav.length() > 44L
+        val savedAudioPath = if (hasAudioFile) wav?.absolutePath else null
+
+        val savedNote = when {
+            state == "done" && text.isNotBlank() -> {
+                val targetId = appendNoteId
+                val note = if (targetId != null) {
+                    // Append keeps the original note's audio; clean up the extra append clip
+                    if (wav != null) runCatching { wav.delete() }
+                    NotesStore.append(this, targetId, text, durationSec)
+                        ?: NotesStore.add(this, text, durationSec, activeLang, null)
+                } else {
+                    NotesStore.add(this, text, durationSec, activeLang, savedAudioPath)
+                }
+                WatchSync.syncPending(this)
+                note
             }
-            WatchSync.syncPending(this)
-            note
-        } else null
+            state == "idle" && text != "Cancelado" && savedAudioPath != null && appendNoteId == null -> {
+                // Preserve the recording even if 0 words were detected so the user can listen or re-transcribe.
+                NotesStore.add(this, "(Audio sin texto detectado)", durationSec, activeLang, savedAudioPath)
+            }
+            else -> {
+                if (wav != null) runCatching { wav.delete() }
+                null
+            }
+        }
 
         val msg = when {
             savedNote != null && appendNoteId != null -> "Anexado ✓"
+            savedNote != null && state != "done" -> "Audio guardado · toca para escuchar"
             savedNote != null && latencySec > 0L -> "Guardado ✓ · ${latencySec}s"
             savedNote != null -> "Guardado ✓"
             else -> text
@@ -202,6 +230,7 @@ class WatchRecordingService : Service(), DictationRecorder.Listener {
 
         recorder = null
         appendNoteId = null
+        currentWavFile = null
         releaseWakeLock()
         publish(
             Snapshot(

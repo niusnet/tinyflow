@@ -166,6 +166,80 @@ pub fn encode_wav_16k_mono(pcm: &[f32]) -> Vec<u8> {
     out
 }
 
+/// Removes microphone DC offset and applies gentle windowed speech auto-gain normalization
+/// so quiet desk/phone/watch recordings reach Silero VAD and TinyASR's optimal dynamic range
+/// without clipping loud voices or boosting pure background silence.
+pub fn normalize_speech_pcm(pcm: &[f32]) -> Vec<f32> {
+    if pcm.is_empty() {
+        return Vec::new();
+    }
+
+    // 1. One-pole DC-blocking high-pass filter (~13 Hz @ 16 kHz)
+    let mut hp = Vec::with_capacity(pcm.len());
+    let mut prev_x = 0.0f32;
+    let mut prev_y = 0.0f32;
+    for &x in pcm {
+        let clean_x = if x.is_finite() { x } else { 0.0 };
+        let y = clean_x - prev_x + 0.995 * prev_y;
+        prev_x = clean_x;
+        prev_y = y;
+        hp.push(y);
+    }
+
+    // 2. Smooth windowed RMS AGC (0.5 s windows @ 16 kHz)
+    // Target speech RMS ~0.12 (-18 dBFS), max boost 10x, noise floor gate 0.0025.
+    const WIN: usize = 8_000;
+    const TARGET_RMS: f32 = 0.12;
+    const NOISE_FLOOR: f32 = 0.0025;
+    const MAX_GAIN: f32 = 10.0;
+
+    let mut out = Vec::with_capacity(hp.len());
+    let mut smooth_gain = 1.0f32;
+
+    for chunk in hp.chunks(WIN) {
+        let sum_sq: f32 = chunk.iter().map(|&s| s * s).sum();
+        let rms = (sum_sq / chunk.len() as f32).sqrt();
+        let desired_gain = if rms > NOISE_FLOOR {
+            (TARGET_RMS / rms).clamp(0.5, MAX_GAIN)
+        } else {
+            1.0
+        };
+        // Smooth transition between windows to avoid pumping artifacts
+        let alpha = if desired_gain < smooth_gain { 0.65 } else { 0.35 };
+        smooth_gain += alpha * (desired_gain - smooth_gain);
+
+        for &s in chunk {
+            let scaled = s * smooth_gain;
+            // Soft peak limiter above 0.90 so loud peaks never hard-clip
+            let limited = if scaled.abs() > 0.90 {
+                scaled.signum() * (0.90 + 0.08 * ((scaled.abs() - 0.90) / 0.5).tanh())
+            } else {
+                scaled
+            };
+            out.push(limited.clamp(-0.98, 0.98));
+        }
+    }
+
+    out
+}
+
+/// Mixes two mono 16 kHz PCM tracks (e.g. Microphone + System Loopback) into one playable track.
+pub fn mix_tracks_to_mono(a: &[f32], b: &[f32]) -> Vec<f32> {
+    let len = a.len().max(b.len());
+    let mut out = Vec::with_capacity(len);
+    for i in 0..len {
+        let sa = a.get(i).copied().unwrap_or(0.0);
+        let sb = b.get(i).copied().unwrap_or(0.0);
+        let sum = sa + sb;
+        out.push(if sum.abs() > 0.95 {
+            sum.signum() * 0.95
+        } else {
+            sum
+        });
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -198,6 +272,26 @@ mod tests {
         assert_eq!(decoded.pcm_16k.len(), 3);
         assert!(decoded.pcm_16k[0] <= -0.99);
         assert!(decoded.pcm_16k[2] >= 0.99);
+    }
+
+    #[test]
+    fn normalize_speech_boosts_quiet_voice_and_keeps_silence_quiet() {
+        let sr = 16_000;
+        // 1s of quiet speech (amplitude 0.025 + DC bias 0.15)
+        let quiet: Vec<f32> = (0..sr)
+            .map(|i| 0.15 + (2.0 * std::f32::consts::PI * 220.0 * i as f32 / sr as f32).sin() * 0.025)
+            .collect();
+        let norm = normalize_speech_pcm(&quiet);
+        let tail = &norm[sr / 2..];
+        let rms = (tail.iter().map(|&s| s * s).sum::<f32>() / tail.len() as f32).sqrt();
+        assert!(rms > 0.06, "Expected quiet speech to be boosted, got rms={rms}");
+        assert!(norm.iter().all(|&s| s.abs() <= 0.98));
+
+        // Pure near-silence stays quiet
+        let silence = vec![0.0005f32; sr];
+        let norm_sil = normalize_speech_pcm(&silence);
+        let sil_rms = (norm_sil.iter().map(|&s| s * s).sum::<f32>() / norm_sil.len() as f32).sqrt();
+        assert!(sil_rms < 0.01, "Expected silence to remain quiet, got {sil_rms}");
     }
 }
 

@@ -1,18 +1,24 @@
 use super::{
-    AppState, DictationStatusEvent, Storage, begin_dictation_session, finish_dictation_session,
+    AppState, AudioLevelEvent, DictationStatusEvent, LlmProvider, MeetingStatusEvent, Storage,
+    audio_file, begin_dictation_session, finish_dictation_session, injector, security, session_ai,
+    sessions,
 };
 use jni::{
     JNIEnv, JavaVM,
     objects::{GlobalRef, JObject, JShortArray, JString, JValue},
-    sys::{jboolean, jint, jstring},
+    sys::{jboolean, jfloat, jint, jlong, jstring},
 };
-use std::sync::{Mutex, OnceLock};
+use std::sync::{
+    Mutex, OnceLock,
+    atomic::{AtomicU64, Ordering},
+};
 use tauri::WebviewWindow;
 
 static STATE: OnceLock<AppState> = OnceLock::new();
 // Serialize starts from the WebView, the pill and the keyboard, not audio delivery.
 pub static CAPTURE: Mutex<()> = Mutex::new(());
 static RECORDER: Mutex<Option<(JavaVM, GlobalRef)>> = Mutex::new(None);
+static LAST_PROGRESS_TICK: AtomicU64 = AtomicU64::new(0);
 
 /// The app and the keyboard share one state, whichever starts the process.
 pub fn shared_state(storage: Storage) -> AppState {
@@ -36,6 +42,15 @@ pub fn check_available(state: &AppState) -> Result<(), String> {
                 .state
                 .as_str(),
             "processing" | "listening"
+        )
+        || matches!(
+            state
+                .meeting_status
+                .lock()
+                .map_err(|_| busy)?
+                .state
+                .as_str(),
+            "recording" | "processing"
         )
     {
         return Err(busy.into());
@@ -256,4 +271,330 @@ pub extern "system" fn Java_app_tinyflow_dictation_WatchSyncService_saveWatchNot
         Ok(true)
     };
     run().unwrap_or(false) as jboolean
+}
+
+fn update_meeting_status(state: &AppState, status: MeetingStatusEvent) {
+    if let Ok(mut cur) = state.meeting_status.lock() {
+        *cur = status.clone();
+    }
+    state.emit("meeting-status", status);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_tinyflow_dictation_SessionRecorderService_onProgress(
+    _: JNIEnv,
+    _: JObject,
+    level: jfloat,
+    elapsed_ms: jlong,
+) {
+    let Some(state) = STATE.get() else { return };
+    let lvl = level.clamp(0.0, 1.0);
+    let mut bars = Vec::with_capacity(12);
+    for i in 0..12 {
+        let dist = ((i as f32) - 5.5).abs() / 5.5;
+        let shape = (1.0 - dist * 0.65).max(0.18);
+        bars.push((lvl * shape).clamp(0.04, 1.0));
+    }
+    state.emit("meeting-audio-level", AudioLevelEvent { rms: lvl, bars });
+
+    let elapsed = elapsed_ms.max(0) as u64;
+    let tick = elapsed / 500;
+    if LAST_PROGRESS_TICK.swap(tick, Ordering::Relaxed) != tick {
+        let title = state
+            .meeting_status
+            .lock()
+            .map(|s| s.title.clone())
+            .unwrap_or_default();
+        update_meeting_status(
+            state,
+            MeetingStatusEvent {
+                state: "recording".to_string(),
+                title,
+                has_system_audio: false,
+                elapsed_ms: elapsed,
+                message: Some("Grabando audio WAV nativo (micrófono del dispositivo)...".to_string()),
+                session_id: None,
+            },
+        );
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_tinyflow_dictation_SessionRecorderService_onCancelled(
+    _: JNIEnv,
+    _: JObject,
+) {
+    LAST_PROGRESS_TICK.store(0, Ordering::Relaxed);
+    let Some(state) = STATE.get() else { return };
+    let title = state
+        .meeting_status
+        .lock()
+        .map(|s| s.title.clone())
+        .unwrap_or_default();
+    update_meeting_status(
+        state,
+        MeetingStatusEvent {
+            state: "idle".to_string(),
+            title,
+            has_system_audio: false,
+            elapsed_ms: 0,
+            message: Some("Sesión cancelada".to_string()),
+            session_id: None,
+        },
+    );
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_tinyflow_dictation_SessionRecorderService_onError(
+    mut env: JNIEnv,
+    _: JObject,
+    message: JString,
+) {
+    LAST_PROGRESS_TICK.store(0, Ordering::Relaxed);
+    let mut extract = || -> Result<String, String> {
+        Ok(env.get_string(&message).map_err(|e| e.to_string())?.into())
+    };
+    let msg = extract().unwrap_or_else(|_| "Error grabando audio".to_string());
+    let Some(state) = STATE.get() else { return };
+    let title = state
+        .meeting_status
+        .lock()
+        .map(|s| s.title.clone())
+        .unwrap_or_default();
+    update_meeting_status(
+        state,
+        MeetingStatusEvent {
+            state: "error".to_string(),
+            title,
+            has_system_audio: false,
+            elapsed_ms: 0,
+            message: Some(msg),
+            session_id: None,
+        },
+    );
+}
+
+/// Called by `SessionRecorderService` when the user stops a native Android WAV recording.
+/// Copies/keeps the `.wav` under `Storage::recordings_dir()`, decodes & normalizes it, transcribes
+/// with TinyASR, persists the `SessionRecord`, and notifies the WebView UI.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_tinyflow_dictation_SessionRecorderService_completeSession(
+    mut env: JNIEnv,
+    _: JObject,
+    data_dir: JString,
+    wav_path: JString,
+    title: JString,
+    duration_ms: jlong,
+) {
+    LAST_PROGRESS_TICK.store(0, Ordering::Relaxed);
+    let mut extract = || -> Result<(String, String, String), String> {
+        let d: String = env.get_string(&data_dir).map_err(|e| e.to_string())?.into();
+        let w: String = env.get_string(&wav_path).map_err(|e| e.to_string())?.into();
+        let t: String = env.get_string(&title).map_err(|e| e.to_string())?.into();
+        Ok((d, w, t))
+    };
+    let Ok((data_dir, wav_path, raw_title)) = extract() else {
+        return;
+    };
+
+    let state = match STATE.get() {
+        Some(s) => s.clone(),
+        None => match Storage::new(data_dir.into()) {
+            Ok(storage) => shared_state(storage),
+            Err(_) => return,
+        },
+    };
+
+    let session_title = if raw_title.trim().is_empty() {
+        format!("Sesión {}", chrono::Utc::now().format("%Y-%m-%d %H:%M"))
+    } else {
+        raw_title.trim().to_string()
+    };
+    let elapsed_ms = duration_ms.max(0) as u64;
+
+    update_meeting_status(
+        &state,
+        MeetingStatusEvent {
+            state: "processing".to_string(),
+            title: session_title.clone(),
+            has_system_audio: false,
+            elapsed_ms,
+            message: Some("Audio WAV guardado. Transcribiendo con TinyASR...".to_string()),
+            session_id: None,
+        },
+    );
+
+    tauri::async_runtime::spawn(async move {
+        let recordings_dir = state.storage.recordings_dir();
+        let src_path = std::path::PathBuf::from(&wav_path);
+
+        let raw_bytes = match std::fs::read(&src_path) {
+            Ok(b) => b,
+            Err(e) => {
+                update_meeting_status(
+                    &state,
+                    MeetingStatusEvent {
+                        state: "error".to_string(),
+                        title: session_title,
+                        has_system_audio: false,
+                        elapsed_ms,
+                        message: Some(format!("No se pudo leer el audio grabado: {e}")),
+                        session_id: None,
+                    },
+                );
+                return;
+            }
+        };
+
+        // Ensure the WAV lives inside Storage::recordings_dir() regardless of Android dataDir vs filesDir
+        let file_name = src_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| security::sanitize_filename(n, "session.wav"))
+            .unwrap_or_else(|| format!("{}.wav", uuid::Uuid::new_v4()));
+        let saved_wav_name = if let Ok(dest) = security::safe_join_under(&recordings_dir, &file_name) {
+            let _ = std::fs::create_dir_all(&recordings_dir);
+            if dest != src_path {
+                if std::fs::write(&dest, &raw_bytes).is_ok() {
+                    let _ = std::fs::remove_file(&src_path);
+                    Some(file_name.clone())
+                } else {
+                    None
+                }
+            } else {
+                Some(file_name.clone())
+            }
+        } else {
+            None
+        };
+
+        let fname_for_decode = file_name.clone();
+        let decoded = match tokio::task::spawn_blocking(move || {
+            audio_file::decode_audio_bytes(raw_bytes, Some(&fname_for_decode))
+        })
+        .await
+        {
+            Ok(Ok(d)) => d,
+            Ok(Err(e)) => {
+                update_meeting_status(
+                    &state,
+                    MeetingStatusEvent {
+                        state: "error".to_string(),
+                        title: session_title,
+                        has_system_audio: false,
+                        elapsed_ms,
+                        message: Some(format!("Error decodificando WAV grabado: {e}")),
+                        session_id: None,
+                    },
+                );
+                return;
+            }
+            Err(e) => {
+                update_meeting_status(
+                    &state,
+                    MeetingStatusEvent {
+                        state: "error".to_string(),
+                        title: session_title,
+                        has_system_audio: false,
+                        elapsed_ms,
+                        message: Some(format!("Error interno decodificando audio: {e}")),
+                        session_id: None,
+                    },
+                );
+                return;
+            }
+        };
+
+        let settings = state
+            .settings
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_default();
+        let vocab = state
+            .vocabulary
+            .lock()
+            .map(|v| v.clone())
+            .unwrap_or_default();
+        let custom_models = state
+            .custom_models
+            .lock()
+            .map(|m| m.clone())
+            .unwrap_or_default();
+        let models_dir = state.storage.models_dir();
+        let transcripts_dir = state.storage.transcripts_dir();
+
+        match sessions::build_session_record(
+            state.runtime.clone(),
+            state.multi_runtime.clone(),
+            &models_dir,
+            &recordings_dir,
+            custom_models,
+            session_title.clone(),
+            "live_meeting",
+            Some(file_name),
+            saved_wav_name,
+            decoded.pcm_16k,
+            None,
+            settings.clone(),
+            vocab,
+            None,
+            None,
+        )
+        .await
+        {
+            Ok(mut record) => {
+                if settings.auto_process_sessions
+                    && settings.llm.provider != LlmProvider::None
+                    && let Ok(analysis) = session_ai::process_session_with_ai(
+                        &models_dir,
+                        &record,
+                        &settings,
+                        &settings.default_session_template,
+                        None,
+                        None,
+                    )
+                    .await
+                {
+                    record.analyses.insert(0, analysis);
+                }
+                if settings.auto_copy_transcript && record.word_count > 0 {
+                    let md = sessions::format_session_markdown(&record);
+                    let _ = injector::copy_to_clipboard(&md);
+                }
+                let _ = sessions::export_session_to_disk(&transcripts_dir, &record, "md");
+                if let Ok(mut list) = state.sessions.lock() {
+                    list.insert(0, record.clone());
+                    let _ = state.storage.save_sessions(&list);
+                }
+                state.emit("session-completed", record.clone());
+                update_meeting_status(
+                    &state,
+                    MeetingStatusEvent {
+                        state: "done".to_string(),
+                        title: record.title,
+                        has_system_audio: false,
+                        elapsed_ms: record.duration_ms,
+                        message: Some(format!(
+                            "Sesión guardada: {} palabras · audio WAV original disponible",
+                            record.word_count
+                        )),
+                        session_id: Some(record.id),
+                    },
+                );
+            }
+            Err(err) => {
+                update_meeting_status(
+                    &state,
+                    MeetingStatusEvent {
+                        state: "error".to_string(),
+                        title: session_title,
+                        has_system_audio: false,
+                        elapsed_ms,
+                        message: Some(err),
+                        session_id: None,
+                    },
+                );
+            }
+        }
+    });
 }

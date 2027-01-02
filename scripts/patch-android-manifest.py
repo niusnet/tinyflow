@@ -16,6 +16,7 @@ permissions = [
     "android.permission.MODIFY_AUDIO_SETTINGS",
     "android.permission.INTERNET",
     "android.permission.VIBRATE",
+    "android.permission.WAKE_LOCK",
     "android.permission.SYSTEM_ALERT_WINDOW",
     "android.permission.FOREGROUND_SERVICE",
     "android.permission.FOREGROUND_SERVICE_MICROPHONE",
@@ -41,6 +42,13 @@ else:
 if 'android:name=".GlobalPillService"' not in text:
     text = text.replace('</application>', '''    <service android:name=".GlobalPillService"
             android:exported="false" android:stopWithTask="true"
+            android:foregroundServiceType="microphone" />
+    </application>''', 1)
+    manifest_path.write_text(text, encoding="utf-8")
+
+if 'android:name=".SessionRecorderService"' not in text:
+    text = text.replace('</application>', '''    <service android:name=".SessionRecorderService"
+            android:exported="false" android:stopWithTask="false"
             android:foregroundServiceType="microphone" />
     </application>''', 1)
     manifest_path.write_text(text, encoding="utf-8")
@@ -108,6 +116,9 @@ class MainActivity : TauriActivity() {{
 
   @androidx.annotation.Keep
   fun voiceKeyboard(action: String): String = controlKeyboard(action)
+
+  @androidx.annotation.Keep
+  fun sessionRecorder(action: String): String = controlSession(action)
 
   override fun onCreate(savedInstanceState: Bundle?) {{
     super.onCreate(savedInstanceState)

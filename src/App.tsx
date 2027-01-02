@@ -440,7 +440,7 @@ function MainStudio() {
           </div>
           <div>
             <div className="brand-title">Higuaca</div>
-            <div className="brand-sub">v0.5.1 · local</div>
+            <div className="brand-sub">v0.6.0 · local</div>
           </div>
         </div>
 

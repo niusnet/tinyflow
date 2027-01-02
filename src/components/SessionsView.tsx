@@ -8,12 +8,15 @@ import {
   Download,
   Mic,
   Pencil,
+  Play,
+  RefreshCw,
   Search,
   Share2,
   SlidersHorizontal,
   Square,
   Trash2,
   Upload,
+  Volume2,
   X,
 } from "lucide-react";
 import { api, isTauriRuntime, listenEvent } from "../lib/tauriBridge";
@@ -31,7 +34,6 @@ import type {
   SessionRecord,
   Settings,
 } from "../lib/types";
-import { WebAudioStreamer } from "../lib/webAudioCapture";
 
 interface SessionsViewProps {
   settings: Settings;
@@ -82,6 +84,16 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
     binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
   }
   return btoa(binary);
+}
+
+function base64ToBlob(base64: string, mimeType: string): Blob {
+  const binary = atob(base64);
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mimeType });
 }
 
 function sessionToMarkdown(session: SessionRecord): string {
@@ -141,6 +153,15 @@ export function SessionsView({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [editingSpeaker, setEditingSpeaker] = useState<{ id: string; name: string } | null>(null);
 
+  // Original WAV playback & re-transcription state
+  const [audioPlayer, setAudioPlayer] = useState<{
+    sessionId: string;
+    url: string;
+    fileName: string;
+  } | null>(null);
+  const [loadingAudio, setLoadingAudio] = useState(false);
+  const [retranscribing, setRetranscribing] = useState(false);
+
   // AI Workbench state
   const [aiTemplates, setAiTemplates] = useState<AiTemplateSpec[]>([]);
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>(
@@ -156,7 +177,12 @@ export function SessionsView({
   const [copiedAnalysisId, setCopiedAnalysisId] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const streamerRef = useRef<WebAudioStreamer | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (audioPlayer?.url) URL.revokeObjectURL(audioPlayer.url);
+    };
+  }, [audioPlayer]);
 
   const openSession = (id: string, newlyCreated = false) => {
     setSelectedId(id);
@@ -203,7 +229,6 @@ export function SessionsView({
 
     return () => {
       unlisteners.forEach((fn) => fn());
-      void streamerRef.current?.stop();
     };
   }, [settings.auto_copy_transcript]);
 
@@ -242,30 +267,78 @@ export function SessionsView({
   const handleStartMeeting = async () => {
     setNotice(null);
     try {
-      if (isMobile && isTauriRuntime()) {
-        await api.startMeetingPcmSession(newTitle.trim() || undefined);
-        const streamer = new WebAudioStreamer();
-        streamerRef.current = streamer;
-        await streamer.start("meeting");
-      } else {
-        await api.startMeetingSession(newTitle.trim() || undefined);
-      }
+      // On Android, startMeetingSession runs native foreground SessionRecorderService directly to WAV;
+      // on desktop, it captures via native CPAL + WASAPI loopback.
+      await api.startMeetingSession(newTitle.trim() || undefined);
       setNewTitle("");
       setShowAudioConfig(false);
     } catch (e) {
-      await streamerRef.current?.stop();
       showTempNotice(String(e), true);
     }
   };
 
   const handleStopMeeting = async () => {
-    await streamerRef.current?.stop();
     await api.stopMeetingSession();
   };
 
   const handleCancelMeeting = async () => {
-    await streamerRef.current?.stop();
     await api.cancelMeetingSession();
+  };
+
+  const handleLoadAudio = async (session: SessionRecord) => {
+    if (audioPlayer?.sessionId === session.id) return;
+    setLoadingAudio(true);
+    setNotice(null);
+    try {
+      const payload = await api.getSessionAudio(session.id);
+      const blob = base64ToBlob(payload.base64, payload.mime_type || "audio/wav");
+      const url = URL.createObjectURL(blob);
+      setAudioPlayer({ sessionId: session.id, url, fileName: payload.file_name });
+    } catch (e) {
+      showTempNotice(String(e), true);
+    } finally {
+      setLoadingAudio(false);
+    }
+  };
+
+  const handleDownloadAudio = async (session: SessionRecord) => {
+    setNotice(null);
+    try {
+      let url = audioPlayer?.sessionId === session.id ? audioPlayer.url : null;
+      let revokeAfter = false;
+      if (!url) {
+        const payload = await api.getSessionAudio(session.id);
+        const blob = base64ToBlob(payload.base64, payload.mime_type || "audio/wav");
+        url = URL.createObjectURL(blob);
+        revokeAfter = true;
+      }
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${session.title.replace(/[^\w\-]+/g, "_")}.wav`;
+      a.click();
+      if (revokeAfter) URL.revokeObjectURL(url);
+      showTempNotice("Audio WAV original descargado.");
+    } catch (e) {
+      showTempNotice(String(e), true);
+    }
+  };
+
+  const handleRetranscribe = async (session: SessionRecord) => {
+    setRetranscribing(true);
+    setNotice(null);
+    try {
+      const updated = await api.retranscribeSession(
+        session.id,
+        settings.diarization_mode,
+        settings.language
+      );
+      setSessions((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+      showTempNotice(`Re-transcripción completada: ${updated.word_count} palabras.`);
+    } catch (e) {
+      showTempNotice(String(e), true);
+    } finally {
+      setRetranscribing(false);
+    }
   };
 
   const handleFileSelected = async (file: File | null) => {
@@ -934,6 +1007,56 @@ export function SessionsView({
               {/* TAB 1: Editorial Transcript */}
               {docTab === "transcript" && (
                 <>
+                  {/* Original Audio Source Bar (WAV playback, download, re-transcribe) */}
+                  {selected.audio_file && (
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 8,
+                        flexWrap: "wrap",
+                        padding: "10px 0",
+                        borderBottom: "1px solid var(--line-subtle)",
+                      }}
+                    >
+                      <Volume2 size={14} style={{ color: "var(--ink-3)", flexShrink: 0 }} />
+                      {audioPlayer?.sessionId === selected.id ? (
+                        <audio
+                          controls
+                          autoPlay
+                          src={audioPlayer.url}
+                          style={{ height: 32, flex: "1 1 200px", minWidth: 160 }}
+                        />
+                      ) : (
+                        <button
+                          className="btn btn-xs"
+                          disabled={loadingAudio}
+                          onClick={() => void handleLoadAudio(selected)}
+                        >
+                          <Play size={11} />
+                          {loadingAudio ? "Cargando audio..." : "Escuchar audio original"}
+                        </button>
+                      )}
+                      <button
+                        className="btn btn-xs btn-ghost"
+                        title="Descargar archivo WAV original"
+                        onClick={() => void handleDownloadAudio(selected)}
+                      >
+                        <Download size={12} />
+                        .WAV
+                      </button>
+                      <button
+                        className="btn btn-xs btn-ghost"
+                        disabled={retranscribing}
+                        title="Re-transcribir desde el archivo WAV original con el idioma y modelo actual"
+                        onClick={() => void handleRetranscribe(selected)}
+                      >
+                        <RefreshCw size={12} />
+                        {retranscribing ? "Transcribiendo..." : "Re-transcribir"}
+                      </button>
+                    </div>
+                  )}
+
                   {/* Subtle inline speaker renamer */}
                   <div className="speakers-strip">
                     {selected.speakers.map((spk) =>
@@ -984,23 +1107,34 @@ export function SessionsView({
 
                   {/* Flat Editorial Script */}
                   <div className="script-timeline">
-                    {selected.segments.map((seg) => {
-                      const color =
-                        selected.speakers.find((sp) => sp.id === seg.speaker_id)?.color ??
-                        "var(--ink-2)";
-                      return (
-                        <div className="script-turn" key={seg.id}>
-                          <span className="script-time">{formatSec(seg.start_sec)}</span>
-                          <div className="script-body">
-                            <span className="script-speaker">
-                              <span className="speaker-dot" style={{ background: color }} />
-                              {seg.speaker_name}
-                            </span>
-                            <div className="script-prose">{seg.text}</div>
+                    {selected.segments.length === 0 ? (
+                      <div className="empty-state" style={{ padding: "32px 12px" }}>
+                        <strong>No se detectó texto en esta grabación.</strong>
+                        <span>
+                          {selected.audio_file
+                            ? "El audio original (.WAV) está guardado arriba: puedes escucharlo o pulsar Re-transcribir tras cambiar el idioma o modelo."
+                            : "Asegúrate de tener un modelo de idioma descargado y el micrófono sin silenciar."}
+                        </span>
+                      </div>
+                    ) : (
+                      selected.segments.map((seg) => {
+                        const color =
+                          selected.speakers.find((sp) => sp.id === seg.speaker_id)?.color ??
+                          "var(--ink-2)";
+                        return (
+                          <div className="script-turn" key={seg.id}>
+                            <span className="script-time">{formatSec(seg.start_sec)}</span>
+                            <div className="script-body">
+                              <span className="script-speaker">
+                                <span className="speaker-dot" style={{ background: color }} />
+                                {seg.speaker_name}
+                              </span>
+                              <div className="script-prose">{seg.text}</div>
+                            </div>
                           </div>
-                        </div>
-                      );
-                    })}
+                        );
+                      })
+                    )}
                   </div>
                 </>
               )}

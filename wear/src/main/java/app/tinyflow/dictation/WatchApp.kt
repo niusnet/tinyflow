@@ -340,6 +340,7 @@ data class WatchNote(
     val language: String,
     val pinned: Boolean = false,
     val synced: Boolean = false,
+    val audioPath: String? = null,
 ) {
     val wordCount: Int
         get() = text.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
@@ -352,6 +353,7 @@ data class WatchNote(
         put("language", language)
         put("pinned", pinned)
         put("synced", synced)
+        if (!audioPath.isNullOrBlank()) put("audioPath", audioPath)
     }
 
     companion object {
@@ -363,6 +365,7 @@ data class WatchNote(
             language = obj.optString("language", "es"),
             pinned = obj.optBoolean("pinned", false),
             synced = obj.optBoolean("synced", false),
+            audioPath = obj.optString("audioPath", "").ifBlank { null },
         )
     }
 }
@@ -382,7 +385,7 @@ object NotesStore {
             when (item) {
                 is JSONObject -> {
                     val note = WatchNote.fromJson(item)
-                    if (note.text.isNotBlank()) list.add(note)
+                    if (note.text.isNotBlank() || !note.audioPath.isNullOrBlank()) list.add(note)
                 }
                 is String -> {
                     if (item.isNotBlank()) {
@@ -409,18 +412,45 @@ object NotesStore {
     fun find(context: Context, id: String): WatchNote? = load(context).firstOrNull { it.id == id }
 
     @Synchronized
-    fun add(context: Context, text: String, durationSec: Int, language: String): WatchNote {
+    fun add(
+        context: Context,
+        text: String,
+        durationSec: Int,
+        language: String,
+        audioPath: String? = null,
+    ): WatchNote {
         val note = WatchNote(
             id = UUID.randomUUID().toString(),
             text = text.trim(),
             createdAt = System.currentTimeMillis(),
             durationSec = durationSec.coerceAtLeast(1),
             language = language,
+            audioPath = audioPath,
         )
         val next = listOf(note) + load(context)
         saveAll(context, next)
         refreshWatchSurfaces(context)
         return note
+    }
+
+    @Synchronized
+    fun updateText(context: Context, noteId: String, newText: String, language: String): WatchNote? {
+        val clean = newText.trim()
+        var updated: WatchNote? = null
+        val next = load(context).map { n ->
+            if (n.id == noteId) {
+                val m = n.copy(
+                    text = clean.ifBlank { n.text },
+                    language = language,
+                    synced = false,
+                )
+                updated = m
+                m
+            } else n
+        }
+        saveAll(context, next)
+        refreshWatchSurfaces(context)
+        return updated
     }
 
     @Synchronized
@@ -468,7 +498,11 @@ object NotesStore {
 
     @Synchronized
     fun delete(context: Context, noteId: String) {
-        val next = load(context).filterNot { it.id == noteId }
+        val current = load(context)
+        current.filter { it.id == noteId }.forEach { note ->
+            note.audioPath?.let { path -> runCatching { File(path).delete() } }
+        }
+        val next = current.filterNot { it.id == noteId }
         saveAll(context, next)
         refreshWatchSurfaces(context)
     }

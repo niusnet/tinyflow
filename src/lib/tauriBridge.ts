@@ -20,6 +20,7 @@ import type {
   PartialTranscriptEvent,
   PipelineOutput,
   PlatformInfo,
+  SessionAudioPayload,
   SessionRecord,
   Settings,
   UsageStats,
@@ -896,6 +897,24 @@ export const api = {
   async deleteSession(id: string): Promise<void> {
     if (isTauriRuntime()) return tauriInvoke("delete_session", { id });
     mockSessions = mockSessions.filter((s) => s.id !== id);
+  },
+  async getSessionAudio(sessionId: string): Promise<SessionAudioPayload> {
+    if (isTauriRuntime()) return tauriInvoke("get_session_audio", { sessionId });
+    throw new Error("Audio original disponible solo en la app nativa.");
+  },
+  async retranscribeSession(
+    sessionId: string,
+    diarizationMode?: DiarizationMode,
+    language?: string
+  ): Promise<SessionRecord> {
+    if (isTauriRuntime()) {
+      return tauriInvoke("retranscribe_session", {
+        sessionId,
+        diarizationMode: diarizationMode ?? null,
+        language: language ?? null,
+      });
+    }
+    return mockSessions.find((s) => s.id === sessionId)!;
   },
   async exportSessionTranscript(sessionId: string, format: string): Promise<ExportedFileResult> {
     if (isTauriRuntime()) return tauriInvoke("export_session_transcript", { sessionId, format });

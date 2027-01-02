@@ -92,12 +92,28 @@ class DictationRecorder(
             val channel = AudioFormat.CHANNEL_IN_MONO
             val format = AudioFormat.ENCODING_PCM_16BIT
             val size = AudioRecord.getMinBufferSize(16000, channel, format)
-            val source = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, 16000, channel, format, maxOf(size, 8192))
-            mic = source
-            source.startRecording()
-            check(source.recordingState == AudioRecord.RECORDSTATE_RECORDING)
+            val bufSize = maxOf(size * 2, 16384)
+            // Prefer AudioSource.MIC (same recorder-grade capture as the stock Sound Recorder app);
+            // VOICE_RECOGNITION attenuates gain heavily on many Android phones and Wear OS watches.
+            var source: AudioRecord? = null
+            for (audioSrc in intArrayOf(MediaRecorder.AudioSource.MIC, MediaRecorder.AudioSource.VOICE_RECOGNITION)) {
+                val candidate = try {
+                    AudioRecord(audioSrc, 16000, channel, format, bufSize)
+                } catch (_: RuntimeException) {
+                    null
+                }
+                if (candidate != null && candidate.state == AudioRecord.STATE_INITIALIZED) {
+                    source = candidate
+                    break
+                }
+                candidate?.release()
+            }
+            val activeSource = source ?: throw IllegalStateException("AudioRecord init failed")
+            mic = activeSource
+            activeSource.startRecording()
+            check(activeSource.recordingState == AudioRecord.RECORDSTATE_RECORDING)
             if (maxDurationMs > 0L) main.postDelayed(timeout, maxDurationMs)
-            thread(name = "Higuaca microphone") { read(source) }
+            thread(name = "Higuaca microphone") { read(activeSource) }
             return null
         } catch (e: RuntimeException) {
             release()

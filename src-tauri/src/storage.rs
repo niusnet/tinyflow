@@ -378,6 +378,9 @@ pub struct SessionRecord {
     /// "live_meeting" | "audio_file"
     pub source: String,
     pub file_name: Option<String>,
+    /// Saved original playable WAV recording filename under `recordings/`
+    #[serde(default)]
+    pub audio_file: Option<String>,
     pub language: String,
     pub model_file: String,
     pub duration_ms: u64,
@@ -412,6 +415,8 @@ impl Storage {
             .map_err(|e| format!("Cannot create models dir: {e}"))?;
         fs::create_dir_all(root.join("transcripts"))
             .map_err(|e| format!("Cannot create transcripts dir: {e}"))?;
+        fs::create_dir_all(root.join("recordings"))
+            .map_err(|e| format!("Cannot create recordings dir: {e}"))?;
         Ok(Self { root })
     }
 
@@ -427,6 +432,10 @@ impl Storage {
 
     pub fn transcripts_dir(&self) -> PathBuf {
         self.root.join("transcripts")
+    }
+
+    pub fn recordings_dir(&self) -> PathBuf {
+        self.root.join("recordings")
     }
 
     pub fn load_settings(&self) -> Settings {

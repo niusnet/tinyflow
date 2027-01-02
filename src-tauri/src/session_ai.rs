@@ -365,6 +365,7 @@ mod tests {
             created_at: Utc::now(),
             source: "live_meeting".into(),
             file_name: None,
+            audio_file: None,
             language: "es".into(),
             model_file: "en-es-it-pt.tzf".into(),
             duration_ms: 60_000,

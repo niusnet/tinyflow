@@ -61,11 +61,13 @@ pub fn transcribe_pcm_with_tinyasr(
         });
     }
 
+    let normalized = crate::audio_file::normalize_speech_pcm(pcm_16k);
     let requested_lang = language_override
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(&settings.language);
 
-    let (active_lang, model_file, models) = resolve_models_for_pcm(runtime, pcm_16k, requested_lang, settings)?;
+    let (active_lang, model_file, models) =
+        resolve_models_for_pcm(runtime, &normalized, requested_lang, settings)?;
 
     let mut tx = tinyasr::Transcription::new(&models, &active_lang, settings.beam_size.clamp(1, 8))
         .map_err(|e| format!("Error iniciando TinyASR Transcription ({active_lang}): {e}"))?;
@@ -83,7 +85,7 @@ pub fn transcribe_pcm_with_tinyasr(
 
     // Feed in 1-second chunks so TinyASR drains sliding window cleanly
     let mut all_words = Vec::new();
-    for chunk in pcm_16k.chunks(16_000) {
+    for chunk in normalized.chunks(16_000) {
         tx.push(chunk);
         for piece in tx.by_ref() {
             all_words.extend(piece);
@@ -175,13 +177,14 @@ fn transcribe_pcm_with_active_engine(
         && let Some(model) = hf_hub::find_hf_model(model_id, custom_models)
         && model.engine == settings.asr_engine
     {
+        let normalized = crate::audio_file::normalize_speech_pcm(pcm_16k);
         let lang_hint = language_override
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(&settings.language);
         let mut guard = multi_runtime
             .lock()
             .map_err(|_| "Multi-engine runtime lock poisoned".to_string())?;
-        let out = guard.transcribe(models_dir, &model, pcm_16k, lang_hint)?;
+        let out = guard.transcribe(models_dir, &model, &normalized, lang_hint)?;
         return Ok(RawTrackTranscription {
             words: out.words,
             language: out.language,
@@ -192,6 +195,34 @@ fn transcribe_pcm_with_active_engine(
     transcribe_pcm_with_tinyasr(runtime, pcm_16k, settings, vocab, language_override)
 }
 
+/// Persists the raw recorded/uploaded audio as a standalone 16 kHz mono WAV file under `recordings_dir`
+/// so the user can always play back, download, or re-transcribe the original source audio.
+pub fn save_session_audio_wav(
+    recordings_dir: &Path,
+    session_id: &str,
+    mic_pcm: &[f32],
+    system_pcm: Option<&[f32]>,
+) -> Option<String> {
+    let mono = match system_pcm {
+        Some(sys) if !sys.is_empty() && !mic_pcm.is_empty() => {
+            crate::audio_file::mix_tracks_to_mono(mic_pcm, sys)
+        }
+        Some(sys) if !sys.is_empty() => sys.to_vec(),
+        _ => mic_pcm.to_vec(),
+    };
+    if mono.is_empty() {
+        return None;
+    }
+    if fs::create_dir_all(recordings_dir).is_err() {
+        return None;
+    }
+    let file_name = format!("{}.wav", crate::security::sanitize_filename(session_id, "session"));
+    let path = crate::security::safe_join_under(recordings_dir, &file_name).ok()?;
+    let wav_bytes = crate::audio_file::encode_wav_16k_mono(&mono);
+    fs::write(&path, wav_bytes).ok()?;
+    Some(file_name)
+}
+
 /// Builds a complete speaker-attributed `SessionRecord` from either:
 /// - a single uploaded audio file (`mic_pcm` = file audio, `system_pcm` = None)
 /// - a live meeting with optional dual-channel loopback (`mic_pcm` = You, `system_pcm` = Call audio)
@@ -200,10 +231,12 @@ pub async fn build_session_record(
     runtime: Arc<Mutex<TinyAsrRuntime>>,
     multi_runtime: Arc<Mutex<MultiEngineRuntime>>,
     models_dir: &Path,
+    recordings_dir: &Path,
     custom_models: Vec<CustomHfModel>,
     title: String,
     source: &str,
     file_name: Option<String>,
+    existing_audio_file: Option<String>,
     mic_pcm: Vec<f32>,
     system_pcm: Option<Vec<f32>>,
     settings: Settings,
@@ -211,10 +244,17 @@ pub async fn build_session_record(
     diarization_override: Option<DiarizationMode>,
     language_override: Option<String>,
 ) -> Result<SessionRecord, String> {
+    let session_id = Uuid::new_v4().to_string();
     let mode = diarization_override.unwrap_or(settings.diarization_mode);
     let has_system = system_pcm
         .as_ref()
         .is_some_and(|s| s.len() >= 4800 && has_signal(s));
+
+    // Persist the original audio to disk BEFORE transcribing so a recording is never lost.
+    let audio_file = match existing_audio_file {
+        Some(existing) if !existing.trim().is_empty() => Some(existing),
+        _ => save_session_audio_wav(recordings_dir, &session_id, &mic_pcm, system_pcm.as_deref()),
+    };
 
     let duration_samples = mic_pcm
         .len()
@@ -416,11 +456,12 @@ pub async fn build_session_record(
         .sum();
 
     Ok(SessionRecord {
-        id: Uuid::new_v4().to_string(),
+        id: session_id,
         title,
         created_at: Utc::now(),
         source: source.to_string(),
         file_name,
+        audio_file,
         language: primary_lang,
         model_file: primary_model,
         duration_ms,
@@ -675,6 +716,7 @@ mod tests {
             created_at: Utc::now(),
             source: "live_meeting".into(),
             file_name: None,
+            audio_file: None,
             language: "es".into(),
             model_file: "en-es-it-pt.tzf".into(),
             duration_ms: 15_000,
@@ -730,6 +772,7 @@ mod tests {
             created_at: Utc::now(),
             source: "audio_file".into(),
             file_name: Some("call.mp3".into()),
+            audio_file: None,
             language: "es".into(),
             model_file: "en-es-it-pt.tzf".into(),
             duration_ms: 5_000,
