@@ -1,4 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
+import { version } from "../src-tauri/tauri.conf.json";
 import {
   AudioLines,
   Check,
@@ -440,7 +441,7 @@ function MainStudio() {
           </div>
           <div>
             <div className="brand-title">Higuaca</div>
-            <div className="brand-sub">v0.6.0 · local</div>
+            <div className="brand-sub">v{version} · local</div>
           </div>
         </div>
 

@@ -9,7 +9,6 @@ on:
       tag:
         description: "Release tag (e.g. v0.1.0)"
         required: true
-        default: "v0.1.0"
 
 permissions:
   contents: write
@@ -21,14 +20,13 @@ jobs:
     outputs:
       tag_name: ${{ steps.meta.outputs.tag_name }}
     steps:
+      - uses: actions/checkout@v4
       - name: Resolve release tag
         id: meta
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ inputs.tag }}"
-          else
-            TAG="${GITHUB_REF_NAME}"
-          fi
+          python3 scripts/version.py --check "$TAG"
           echo "tag_name=${TAG}" >> "$GITHUB_OUTPUT"
 
       - name: Ensure GitHub Release exists
@@ -47,7 +45,8 @@ jobs:
 
           - **Windows 11 (x64)**: `*_x64-setup.exe` (instalador NSIS recomendado) o `*_x64_en-US.msi`
           - **Android (ARM64)**: `Higuaca-*-android-arm64.apk`
-          - **Reloj Wear OS**: `Higuaca-*-wear-os.apk` (se instala con `adb` o Wear Installer 2, no en el teléfono)
+          - **Reloj Wear OS**: `Higuaca-*-wear-os.apk`
+          - **Instalación Wi-Fi**: guarda `instalar-wifi.py` junto al APK y ejecuta `python3 instalar-wifi.py` (Windows: `py instalar-wifi.py`). Requiere Python 3 y ADB.
           - **macOS (Apple Silicon M1/M2/M3/M4/M5)**: `*_aarch64.dmg`
           - **Linux (x64)**: `*_amd64.deb` o `*_amd64.AppImage`
 
@@ -255,4 +254,4 @@ jobs:
 
           rm -f higuaca-release.keystore aligned.apk
           ls -lh "$OUT_APK" "$OUT_WEAR"
-          gh release upload "$TAG" "$OUT_APK" "$OUT_WEAR" --repo "${{ github.repository }}" --clobber
+          gh release upload "$TAG" "$OUT_APK" "$OUT_WEAR" scripts/instalar-wifi.py --repo "${{ github.repository }}" --clobber

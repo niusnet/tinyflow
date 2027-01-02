@@ -2,6 +2,7 @@
 """Patches Tauri's generated AndroidManifest.xml (permissions) and MainActivity.kt (Android 15+ safe insets)."""
 from pathlib import Path
 import re
+import shutil
 import sys
 
 manifest_path = Path(
@@ -80,13 +81,21 @@ if 'android:name=".WatchSyncService"' not in text:
 app_gradle = manifest_path.parent.parent.parent / "build.gradle.kts"
 if app_gradle.exists():
     gradle_src = app_gradle.read_text(encoding="utf-8")
+    if "jniLibs.useLegacyPackaging" not in gradle_src:
+        if "android {" not in gradle_src:
+            sys.exit("Missing Android Gradle configuration")
+        # Compress native libraries in the APK; Android extracts them at install time.
+        gradle_src = gradle_src.replace("android {", "android {\n    packaging.jniLibs.useLegacyPackaging = true", 1)
+        app_gradle.write_text(gradle_src, encoding="utf-8")
     wearable_dep = '    implementation("com.google.android.gms:play-services-wearable:18.2.0")'
     if "play-services-wearable" not in gradle_src and "dependencies {" in gradle_src:
         gradle_src = gradle_src.replace("dependencies {", f"dependencies {{\n{wearable_dep}", 1)
         app_gradle.write_text(gradle_src, encoding="utf-8")
         print(f"Added play-services-wearable dependency to {app_gradle}")
 
-native = Path(__file__).resolve().parent.parent / 'android-ime'
+root = Path(__file__).resolve().parent.parent
+shutil.copytree(root / 'src-tauri/icons/android', manifest_path.parent / 'res', dirs_exist_ok=True)
+native = root / 'android-ime'
 xml_dir = manifest_path.parent / 'res/xml'
 xml_dir.mkdir(parents=True, exist_ok=True)
 (xml_dir / 'method.xml').write_bytes((native / 'method.xml').read_bytes())

@@ -27,7 +27,13 @@ android {
         versionCode = 100_000_000 + major * 1_000_000 + minor * 1_000 + patch
         versionName = version
     }
+    buildTypes.getByName("release") {
+        isMinifyEnabled = true
+        isShrinkResources = true
+        proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+    }
     sourceSets.getByName("main") {
+        res.directories.add(file("../src-tauri/icons/android").path)
         kotlin.directories.add(layout.buildDirectory.dir("shared").get().asFile.path)
         jniLibs.directories.add(nativeOutput.get().dir("jniLibs").asFile.path)
         assets.directories.add(nativeOutput.get().dir("assets").asFile.path)

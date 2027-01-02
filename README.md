@@ -58,6 +58,10 @@ npm run tauri build
 ```
 Los instaladores quedarán en `src-tauri/target/release/bundle/`.
 
+## Versión común
+
+Desde la raíz, usa `python3 scripts/version.py 0.6.1` (ejemplo) para actualizar Tauri, npm, ambos proyectos Rust y sus archivos de bloqueo. La interfaz y Wear OS leen `src-tauri/tauri.conf.json`. El reloj mantiene un `versionCode` distinto porque comparte el identificador con el teléfono. Antes de publicar, el flujo de GitHub ejecuta `python3 scripts/version.py --check v0.6.1` con la etiqueta correspondiente y se detiene si hay diferencias.
+
 ---
 
 ## Cómo compilar para Android
@@ -78,7 +82,7 @@ Repite el parche al regenerar el proyecto Android. Después ejecuta:
 ```bash
 npm run tauri android dev
 # O para compilar APK / AAB de producción:
-npm run tauri android build --apk
+npm run tauri -- android build --apk --target aarch64
 ```
 
 En **Ajustes → General → Pastilla global**, permite que Higuaca se muestre sobre otras aplicaciones, concede el micrófono y activa la pastilla. Arrastra la onda para moverla o tócala en reposo para compactar y expandir. Toca **Dictar** y después **Finalizar** (máximo dos minutos). El resultado sustituye el portapapeles aunque la copia automática interna esté desactivada. Usa **Pegar** en el campo de destino. La × cancela la grabación o cierra la pastilla en reposo. Al apagar la pantalla se cierra. Algunas aplicaciones protegidas ocultan las superposiciones.
@@ -94,12 +98,14 @@ Necesita Android SDK 37, los dos targets de Rust anteriores y el proyecto Androi
 wear/build.sh   # APK sin firmar en wear/build/outputs/apk/release
 ```
 
-Para instalar un APK firmado, conecta el ordenador y el reloj a la misma Wi-Fi. En el reloj, activa **Opciones de desarrollador → Depuración inalámbrica**:
-```bash
-adb pair IP:PUERTO      # Puerto y código de «Vincular dispositivo nuevo»
-adb connect IP:PUERTO   # Puerto de la pantalla de depuración inalámbrica
-adb -s IP:PUERTO install Higuaca-wear-os.apk
-```
+## Instalar por Wi-Fi (Android 11+ y Wear OS con depuración inalámbrica)
+
+1. Instala Python 3.8+ y [Platform-Tools](https://developer.android.com/tools/releases/platform-tools). Comprueba que `adb version` funciona en la terminal.
+2. Guarda [instalar-wifi.py](scripts/instalar-wifi.py) y los APK firmados de una misma versión en una carpeta. Ejecuta `python3 instalar-wifi.py` desde allí (Windows: `py instalar-wifi.py`). También puedes pasar la ruta al APK como argumento.
+3. Usa la misma Wi-Fi en ambos dispositivos. En el teléfono o reloj, activa **Opciones de desarrollador → Depuración inalámbrica**. Abre **Vincular con código**, escribe `IP:puerto` y luego el código cuando ADB lo pida. Si ya vinculaste el ordenador, pulsa Enter para omitir este paso.
+4. Vuelve a la pantalla anterior y escribe la **IP y el puerto de conexión**, distinto al de vinculación. El instalador detecta si es un reloj o teléfono, selecciona el APK y pide confirmar el modelo antes de actualizar sin borrar datos.
+
+Si no conecta, revisa si cambió el puerto y comprueba que la red permite comunicación entre dispositivos. Si la firma es incompatible, consigue un APK firmado con la clave anterior. Desinstalar puede borrar las notas. Al terminar, desactiva la depuración inalámbrica.
 
 ---
 
